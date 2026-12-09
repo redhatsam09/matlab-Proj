@@ -5,7 +5,8 @@ function res = runDemo(presetName, options)
 %     1. Rich 3D US City Block Chase World (aerial street texture, 3D city
 %        buildings, 3D multi-lobe trees, 3D gantry/pole traffic lights with
 %        glowing R/Y/G bulbs, sculpted Ego & Lead vehicles with wheels,
-%        windshields, roof LiDAR & glowing brake lights, plus 3D sensor rays)
+%        windshields, roof LiDAR & glowing brake lights, 3D LiDAR point-cloud
+%        & scan rings, subtle rain/fog/glare weather visuals, plus sensor rays)
 %     2. 3D Synthetic Dashcam with real-time traffic light bounding box,
 %        predicted state & confidence, and fused distance HUD
 %     3. 2D US City Block Top-Down Map with vehicle trail & signal status
@@ -199,12 +200,12 @@ for idx = 1:numel(stepList)
     end
     k = stepList(idx);
 
-    % 1. Update 3D City World (cars, brake lights, traffic light bulbs, sensor rays, chase cam)
+    % 1. Update 3D City World (cars, brake lights, traffic light bulbs, LiDAR, weather, chase cam)
     lights = setLightsAtState(lights, res.light.trueState(k));
     egoPoseK = buildEgoPoseAtStep(res, k);
     leadK = buildLeadAtStep(res, k);
     update3DCityWorld(scene3D, egoPoseK, leadK, lights, primaryIdx, res.light.predState(k), ...
-        res.light.fusedDist(k), res.lead.fusedDist(k));
+        res.light.fusedDist(k), res.lead.fusedDist(k), idx);
 
     % 2. Update 3D Dashcam Perception Panel
     [imgK, ~, ~] = SyntheticCameraRenderer.renderCameraFrame( ...
@@ -356,7 +357,13 @@ egoCar = build3DCar(ax, [0.14 0.48 0.95], true);
 leadCar = build3DCar(ax, [0.70 0.73 0.78], false);
 set(leadCar.root, 'Visible', 'off');
 
-% 3D Sensor Fusion Perception Rays + LiDAR Scan Ring
+% 3D LiDAR Scan Rings, Sweeping Beam & Point Cloud
+lidarVis = buildLidarVisuals(ax, bldgs, cfg.trees, lights);
+
+% Subtle 3D Weather Particles / Rain Streaks / Haze / Sun Glare
+weatherVis = buildWeatherVisuals(ax, w);
+
+% 3D Sensor Fusion Perception Rays + Floating HUD
 hLightRay = plot3(ax, [nan nan], [nan nan], [nan nan], '-', 'Color', [1 0.2 0.2], 'LineWidth', 2.4);
 hLeadRay  = plot3(ax, [nan nan], [nan nan], [nan nan], '--', 'Color', [0.1 0.95 0.95], 'LineWidth', 2.0);
 hHud3D    = text(ax, -90, 0, 10, '', 'Color', 'w', 'FontSize', 9.5, 'FontWeight', 'bold', ...
@@ -374,18 +381,24 @@ zlim(ax, [0, 28]);
 xlabel(ax, 'World X [m]');
 ylabel(ax, 'World Y [m]');
 zlabel(ax, 'Z [m]');
-title(ax, '3D US City Block Closed-Loop Simulation (Buildings, Trees, Lights & Sensor Rays)', ...
+title(ax, '3D US City Block Closed-Loop Simulation (Buildings, Trees, Lights, LiDAR & Weather)', ...
     'FontSize', 11, 'FontWeight', 'bold', 'Color', [0.94 0.96 0.99]);
 hold(ax, 'off');
 
 s3 = struct('ax', ax, 'tlHandles', {tlHandles}, 'egoCar', egoCar, 'leadCar', leadCar, ...
+    'lidarVis', lidarVis, 'weatherVis', weatherVis, 'weather', w, ...
     'hLightRay', hLightRay, 'hLeadRay', hLeadRay, 'hHud3D', hHud3D);
 end
 
-function update3DCityWorld(s3, egoPose, leadVehicles, lights, primaryIdx, predLightState, fusedLightDist, fusedLeadDist)
+function update3DCityWorld(s3, egoPose, leadVehicles, lights, primaryIdx, predLightState, fusedLightDist, fusedLeadDist, stepIdx)
+if nargin < 9 || isempty(stepIdx)
+    stepIdx = 1;
+end
+
 % Update Ego car transform & brake lights
-set(s3.egoCar.root, 'Matrix', makehgtform('translate', [egoPose.x, egoPose.y, 0], ...
-    'zrotate', deg2rad(egoPose.yawDeg)));
+egoTform = makehgtform('translate', [egoPose.x, egoPose.y, 0], ...
+    'zrotate', deg2rad(egoPose.yawDeg));
+set(s3.egoCar.root, 'Matrix', egoTform);
 egoBraking = (egoPose.accel < -0.4) || (egoPose.speed < 0.6);
 setBrakeLightColor(s3.egoCar, egoBraking);
 
@@ -405,6 +418,12 @@ end
 for i = 1:numel(lights)
     update3DTrafficLightBulbs(s3.tlHandles{i}, lights(i).state);
 end
+
+% Update 3D LiDAR scan rings, sweep ray & 3D point cloud
+updateLidarVisuals(s3.lidarVis, egoTform, egoPose, leadVehicles, s3.weather, stepIdx);
+
+% Update 3D weather particles / haze / sun glare
+updateWeatherVisuals(s3.weatherVis, egoTform, stepIdx);
 
 % Update 3D perception ray from Ego roof LiDAR/camera to primary traffic light
 cYaw = cosd(egoPose.yawDeg);
@@ -429,9 +448,12 @@ else
     set(s3.hLeadRay, 'Visible', 'off');
 end
 
-% Floating HUD label above ego vehicle
-set(s3.hHud3D, 'Position', [egoPose.x, egoPose.y, 4.2], ...
-    'String', sprintf('EGO %.1f m/s | Light %.1fm', egoPose.speed, fusedLightDist));
+% Floating HUD label above ego vehicle (includes active weather tag)
+hudStr = sprintf('EGO %.1f m/s | Light %.1fm', egoPose.speed, fusedLightDist);
+if ~isempty(s3.weatherVis.tag)
+    hudStr = [hudStr, ' | ', s3.weatherVis.tag];
+end
+set(s3.hHud3D, 'Position', [egoPose.x, egoPose.y, 4.2], 'String', hudStr);
 
 % Smooth 3D Chase Camera behind ego vehicle
 camPos = [egoPose.x - 16.5*cYaw - 2.2*sYaw, egoPose.y - 16.5*sYaw + 2.2*cYaw, 5.8];
@@ -439,6 +461,211 @@ camTgt = [egoPose.x + 26.0*cYaw, egoPose.y + 26.0*sYaw, 2.3];
 campos(s3.ax, camPos);
 camtarget(s3.ax, camTgt);
 camup(s3.ax, [0 0 1]);
+end
+
+function lv = buildLidarVisuals(ax, bldgs, trees, lights)
+ringRoot = hgtransform('Parent', ax);
+th = linspace(0, 2*pi, 61);
+plot3(ringRoot, 12.0 * cos(th), 12.0 * sin(th), 0.08 * ones(size(th)), ...
+    '--', 'Color', [0.15 0.90 0.98], 'LineWidth', 1.2);
+plot3(ringRoot, 24.0 * cos(th), 24.0 * sin(th), 0.08 * ones(size(th)), ...
+    ':', 'Color', [0.20 0.80 0.95], 'LineWidth', 1.3);
+
+% Subtle 4-quadrant range ticks on outer scan ring
+for ang = [0, 90, 180, 270]
+    plot3(ringRoot, [22.2*cosd(ang), 24.5*cosd(ang)], ...
+        [22.2*sind(ang), 24.5*sind(ang)], [0.08, 0.08], ...
+        '-', 'Color', [0.20 0.92 1.0], 'LineWidth', 1.3);
+end
+
+hSweep = plot3(ringRoot, [0.2, 24.0], [0, 0], [1.70, 0.12], '-', ...
+    'Color', [0.20 1.0 0.95], 'LineWidth', 1.5);
+
+staticPts = buildStaticLidarSamples(bldgs, trees, lights);
+hCloud = scatter3(ax, nan, nan, nan, 22, [0.10 0.95 0.98], 'filled', ...
+    'MarkerFaceAlpha', 0.85);
+
+% Local point template on a lead vehicle (rear + roof + side outline)
+[ry, rz] = meshgrid([-0.8, -0.3, 0.3, 0.8], [0.45, 0.85, 1.25]);
+leadRear = [-2.35 * ones(numel(ry), 1), ry(:), rz(:)];
+leadSide = [-1.4, -0.9, 0.65; -0.4, -0.9, 0.65; 0.6, -0.9, 0.65; ...
+            -1.4,  0.9, 0.65; -0.4,  0.9, 0.65; 0.6,  0.9, 0.65; ...
+             0.0,  0.0, 1.42];
+leadTemplate = [leadRear; leadSide];
+
+lv = struct('ringRoot', ringRoot, 'hSweep', hSweep, 'hCloud', hCloud, ...
+    'staticPts', staticPts, 'leadTemplate', leadTemplate);
+end
+
+function updateLidarVisuals(lv, egoTform, egoPose, leadVehicles, weather, stepIdx)
+set(lv.ringRoot, 'Matrix', egoTform);
+angDeg = mod((stepIdx - 1) * 37, 360);
+set(lv.hSweep, 'XData', [0.2, 24.0 * cosd(angDeg)], ...
+    'YData', [0, 24.0 * sind(angDeg)], 'ZData', [1.70, 0.12]);
+
+maxRange = 55.0 * (1.0 - 0.35 * weather.fogDensity);
+pts = lv.staticPts;
+dx = pts(:, 1) - egoPose.x;
+dy = pts(:, 2) - egoPose.y;
+d2 = dx.^2 + dy.^2;
+mask = d2 <= maxRange^2;
+visPts = pts(mask, :);
+visD2 = d2(mask);
+
+isLeadPt = false(size(visPts, 1), 1);
+if ~isempty(leadVehicles)
+    lveh = leadVehicles(1);
+    cL = cosd(lveh.yawDeg);
+    sL = sind(lveh.yawDeg);
+    tpl = lv.leadTemplate;
+    lPts = [lveh.position(1) + tpl(:,1)*cL - tpl(:,2)*sL, ...
+            lveh.position(2) + tpl(:,1)*sL + tpl(:,2)*cL, ...
+            tpl(:, 3)];
+    ld2 = (lPts(:,1) - egoPose.x).^2 + (lPts(:,2) - egoPose.y).^2;
+    keepL = ld2 <= (maxRange + 15)^2;
+    visPts = [visPts; lPts(keepL, :)];
+    visD2 = [visD2; ld2(keepL)];
+    isLeadPt = [isLeadPt; true(sum(keepL), 1)];
+end
+
+if isempty(visPts)
+    set(lv.hCloud, 'XData', nan, 'YData', nan, 'ZData', nan, 'CData', [0.10 0.95 0.98]);
+    return;
+end
+
+cols = repmat([0.10, 0.92, 0.98], size(visPts, 1), 1);
+highMask = visPts(:, 3) > 3.2;
+cols(highMask, :) = repmat([0.25, 1.00, 0.65], sum(highMask), 1);
+closeMask = (visD2 < 16.0^2) | isLeadPt;
+cols(closeMask, :) = repmat([1.00, 0.72, 0.18], sum(closeMask), 1);
+
+set(lv.hCloud, 'XData', visPts(:, 1), 'YData', visPts(:, 2), ...
+    'ZData', visPts(:, 3), 'CData', cols);
+end
+
+function pts = buildStaticLidarSamples(bldgs, trees, lights)
+chunks = cell(3 + numel(trees) + numel(lights), 1);
+idx = 0;
+
+% Building facade return points facing the avenue
+bPts = zeros(0, 3);
+for i = 1:numel(bldgs)
+    b = bldgs(i);
+    xs = (b.xmin:5.0:b.xmax)';
+    zs = [1.4, 3.2, 5.2];
+    if abs(b.ymin) < abs(b.ymax)
+        yFace = b.ymin;
+    else
+        yFace = b.ymax;
+    end
+    [gx, gz] = meshgrid(xs, zs);
+    bPts = [bPts; gx(:), yFace * ones(numel(gx), 1), gz(:)]; %#ok<AGROW>
+end
+idx = idx + 1;
+chunks{idx} = bPts;
+
+% Road curb points
+cx = (-104:4.5:48)';
+curbPts = [cx, -5.8 * ones(numel(cx), 1), 0.14 * ones(numel(cx), 1); ...
+           cx,  5.8 * ones(numel(cx), 1), 0.14 * ones(numel(cx), 1)];
+idx = idx + 1;
+chunks{idx} = curbPts;
+
+% Tree trunks & foliage canopy sample points
+for i = 1:numel(trees)
+    tr = trees(i);
+    p = tr.position;
+    zt = (0.5:0.7:tr.trunkHeight)';
+    tPts = [p(1) * ones(numel(zt), 1), p(2) * ones(numel(zt), 1), zt];
+    blobs = TreeOccluder.getCanopySubSpheres(tr);
+    cPts = zeros(size(blobs, 1) * 4, 3);
+    dirs = [1 0 0; -1 0 0; 0 1 0; 0 -1 0];
+    row = 0;
+    for b = 1:size(blobs, 1)
+        bc = blobs(b, 1:3);
+        br = blobs(b, 4);
+        for d = 1:4
+            row = row + 1;
+            cPts(row, :) = bc + br * dirs(d, :);
+        end
+    end
+    idx = idx + 1;
+    chunks{idx} = [tPts; cPts];
+end
+
+% Traffic light poles & housings
+for i = 1:numel(lights)
+    tl = lights(i);
+    pb = tl.poleBasePos;
+    zp = (0.6:0.9:tl.position(3))';
+    pPts = [pb(1) * ones(numel(zp), 1), pb(2) * ones(numel(zp), 1), zp];
+    [fwd, lft, up] = TrafficLightRig.getAxes(tl.yawDeg);
+    [gw, gh] = meshgrid([-0.2, 0.2], [-0.35, 0.0, 0.35]);
+    hPts = tl.position - 0.5 * tl.housingSize(1) * fwd + gw(:) * lft + gh(:) * up;
+    idx = idx + 1;
+    chunks{idx} = [pPts; hPts];
+end
+
+pts = vertcat(chunks{1:idx});
+end
+
+function wv = buildWeatherVisuals(ax, w)
+root = hgtransform('Parent', ax);
+wv = struct('root', root, 'mode', 'clear', 'tag', '', ...
+    'hRain', [], 'rainX', [], 'rainY', [], 'rainZ0', []);
+
+if w.rainIntensity > 0.1
+    wv.mode = 'rain';
+    wv.tag = sprintf('RAIN %.2f', w.rainIntensity);
+    nDrops = 75;
+    rs = RandStream('mt19937ar', 'Seed', 901);
+    wv.rainX = -8.0 + 46.0 * rand(rs, 1, nDrops);
+    wv.rainY = -13.0 + 26.0 * rand(rs, 1, nDrops);
+    wv.rainZ0 = 0.5 + 12.0 * rand(rs, 1, nDrops);
+    [rx, ry, rz] = packRainSegments(wv.rainX, wv.rainY, wv.rainZ0);
+    wv.hRain = plot3(root, rx, ry, rz, '-', 'Color', [0.74 0.85 0.96], 'LineWidth', 1.0);
+elseif w.fogDensity > 0.35
+    wv.mode = 'fog';
+    wv.tag = sprintf('FOG %.2f', w.fogDensity);
+    fogAlpha1 = min(0.18, 0.24 * w.fogDensity);
+    fogAlpha2 = min(0.24, 0.32 * w.fogDensity);
+    patch(root, [22 22 22 22], [-22 22 22 -22], [0 0 13 13], [0.80 0.84 0.88], ...
+        'FaceAlpha', fogAlpha1, 'EdgeColor', 'none');
+    patch(root, [38 38 38 38], [-28 28 28 -28], [0 0 15 15], [0.82 0.86 0.90], ...
+        'FaceAlpha', fogAlpha2, 'EdgeColor', 'none');
+elseif w.glareIntensity > 0.35
+    wv.mode = 'glare';
+    wv.tag = sprintf('SUN GLARE %.2f', w.glareIntensity);
+    scatter3(root, 64.0, -3.5, 9.2, 420, [1.0 0.94 0.72], 'filled', 'MarkerFaceAlpha', 0.45);
+    scatter3(root, 64.0, -3.5, 9.2, 160, [1.0 0.98 0.88], 'filled', 'MarkerFaceAlpha', 0.80);
+    patch(root, [6.0 64.0 64.0], [-1.0 -10.0 3.0], [2.2 10.5 8.0], [1.0 0.92 0.65], ...
+        'FaceAlpha', 0.11, 'EdgeColor', 'none');
+end
+end
+
+function updateWeatherVisuals(wv, egoTform, stepIdx)
+set(wv.root, 'Matrix', egoTform);
+if strcmp(wv.mode, 'rain') && ~isempty(wv.hRain) && isvalid(wv.hRain)
+    zNow = mod(wv.rainZ0 - (stepIdx - 1) * 1.15, 12.0) + 0.4;
+    [rx, ry, rz] = packRainSegments(wv.rainX, wv.rainY, zNow);
+    set(wv.hRain, 'XData', rx, 'YData', ry, 'ZData', rz);
+end
+end
+
+function [rx, ry, rz] = packRainSegments(x0, y0, z0)
+n = numel(x0);
+rx = nan(3, n);
+ry = nan(3, n);
+rz = nan(3, n);
+rx(1, :) = x0;
+rx(2, :) = x0 - 0.35;
+ry(1, :) = y0;
+ry(2, :) = y0 - 0.08;
+rz(1, :) = z0;
+rz(2, :) = z0 - 1.55;
+rx = rx(:)';
+ry = ry(:)';
+rz = rz(:)';
 end
 
 function tlH = build3DTrafficLight(ax, tl, sx, sy, sz, cx, cy, cz)
