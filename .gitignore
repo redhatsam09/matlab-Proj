@@ -1,0 +1,14 @@
+# Simulink / Stateflow build caches
+slprj/
+**/slprj/
+*.slxc
+*.autosave
+*.asv
+
+# Generated demo videos
+results/*.avi
+results/*.mp4
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
