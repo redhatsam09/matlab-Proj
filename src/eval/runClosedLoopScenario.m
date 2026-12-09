@@ -16,6 +16,17 @@ presetName = char(string(presetName));
 verbose = getOpt(options, 'verbose', false);
 saveFrames = getOpt(options, 'saveFrames', true);
 useSimulinkTLSchedule = getOpt(options, 'useStateflowSchedule', true);
+cameraProfile = lower(strtrim(char(string(getOpt(options, 'cameraProfile', 'default_fcw')))));
+vehicleFidelity = lower(strtrim(char(string(getOpt(options, 'vehicleFidelity', 'kinematic')))));
+if isfield(options, 'roadFriction') && ~isempty(options.roadFriction) && isfinite(options.roadFriction)
+    roadFriction = double(options.roadFriction);
+elseif ~strcmp(vehicleFidelity, 'kinematic') && strcmpi(presetName, 'weather_rain')
+    roadFriction = 0.62;
+else
+    roadFriction = 0.90;
+end
+plantCfg = struct('fidelity', vehicleFidelity, 'roadFriction', roadFriction);
+options.cameraProfile = cameraProfile;
 
 cfg = createUSCityIntersectionScenario(presetName, options);
 dt = cfg.dt;
@@ -38,6 +49,7 @@ trees = cfg.trees;
 weather = cfg.weather;
 
 egoPose = normalizeEgoPose(cfg.egoInitialPose);
+egoPose.fidelity = vehicleFidelity;
 primaryLightIdx = findPrimaryLightIndex(lights);
 
 prevTrackState = [];
@@ -55,6 +67,9 @@ egoZ = zeros(numSteps, 1);
 egoYawDeg = zeros(numSteps, 1);
 egoSpeed = zeros(numSteps, 1);
 egoAccel = zeros(numSteps, 1);
+egoVy = zeros(numSteps, 1);
+egoYawRateRad = zeros(numSteps, 1);
+egoSlipAngleDeg = zeros(numSteps, 1);
 
 trueLightState = zeros(numSteps, 1, 'int32');
 predLightState = zeros(numSteps, 1, 'int32');
@@ -139,6 +154,9 @@ for k = 1:numSteps
     egoYawDeg(k) = egoPose.yawDeg;
     egoSpeed(k) = egoPose.speed;
     egoAccel(k) = egoPose.accel;
+    egoVy(k) = egoPose.vy;
+    egoYawRateRad(k) = egoPose.yawRateRad;
+    egoSlipAngleDeg(k) = egoPose.slipAngleDeg;
 
     trueLightState(k) = int32(pLight.state);
     predLightState(k) = int32(tlDet.state);
@@ -223,7 +241,7 @@ for k = 1:numSteps
 
     % 7. Step EgoVehiclePlant for next timestep
     if k < numSteps
-        nextPose = invokeEgoPlant(egoPose, accelCmd(k), steerCmd(k), dt);
+        nextPose = invokeEgoPlant(egoPose, accelCmd(k), steerCmd(k), dt, plantCfg);
         egoPose = normalizeEgoPose(nextPose);
     end
 end
@@ -244,12 +262,18 @@ metrics = computeScenarioMetrics(presetName, timeVec, egoSpeed, trueLightState, 
 
 res = struct();
 res.presetName = presetName;
+res.config = struct( ...
+    'cameraProfile', cameraProfile, ...
+    'vehicleFidelity', vehicleFidelity, ...
+    'roadFriction', roadFriction);
 res.cfg = sanitizeCfgForSave(cfg);
 res.dt = dt;
 res.numSteps = numSteps;
 res.time = timeVec;
 res.ego = struct('x', egoX, 'y', egoY, 'z', egoZ, 'yawDeg', egoYawDeg, ...
-    'speed', egoSpeed, 'accel', egoAccel, 'accelCmd', accelCmd, 'steerCmd', steerCmd);
+    'speed', egoSpeed, 'accel', egoAccel, 'vy', egoVy, ...
+    'yawRateRad', egoYawRateRad, 'slipAngleDeg', egoSlipAngleDeg, ...
+    'accelCmd', accelCmd, 'steerCmd', steerCmd);
 res.light = struct('trueState', trueLightState, 'predState', predLightState, ...
     'confidence', predConfidence, 'bbox', predBbox, ...
     'trueDist', trueLightDist, 'fusedDist', fusedLightDist, ...
@@ -317,6 +341,14 @@ pose.z = double(getFieldOrDefault(p, 'z', 0));
 pose.yawDeg = double(getFieldOrDefault(p, 'yawDeg', 0));
 pose.speed = double(getFieldOrDefault(p, 'speed', 0));
 pose.accel = double(getFieldOrDefault(p, 'accel', 0));
+pose.vy = double(getFieldOrDefault(p, 'vy', 0));
+pose.yawRateRad = double(getFieldOrDefault(p, 'yawRateRad', 0));
+pose.slipAngleDeg = double(getFieldOrDefault(p, 'slipAngleDeg', 0));
+pose.frontLoadN = double(getFieldOrDefault(p, 'frontLoadN', 0));
+pose.rearLoadN = double(getFieldOrDefault(p, 'rearLoadN', 0));
+if isstruct(p) && isfield(p, 'fidelity') && ~isempty(p.fidelity)
+    pose.fidelity = char(string(p.fidelity));
+end
 end
 
 function camCfg = resolveCameraConfig(cfg)
@@ -324,6 +356,9 @@ camCfg = struct('renderFisheye', true);
 if isfield(cfg, 'cameraCfg') && isstruct(cfg.cameraCfg)
     camCfg = cfg.cameraCfg;
     camCfg.renderFisheye = true;
+    if ~isfield(camCfg, 'cameraProfileMeta') && isfield(cfg, 'cameraProfile') && isstruct(cfg.cameraProfile)
+        camCfg.cameraProfileMeta = cfg.cameraProfile;
+    end
     return;
 end
 if isfield(cfg, 'cameraSensor') && ~isempty(cfg.cameraSensor)
@@ -337,6 +372,9 @@ else
 end
 if isfield(cfg, 'usCityMap') && ~isempty(cfg.usCityMap)
     camCfg.usCityMap = cfg.usCityMap;
+end
+if isfield(cfg, 'cameraProfile') && isstruct(cfg.cameraProfile)
+    camCfg.cameraProfileMeta = cfg.cameraProfile;
 end
 end
 
@@ -486,8 +524,8 @@ if isempty(scenario) || isempty(scenario.Actors)
 end
 egoActor = scenario.Actors(1);
 yawRad = deg2rad(egoPose.yawDeg);
-vx = egoPose.speed * cos(yawRad);
-vy = egoPose.speed * sin(yawRad);
+vx = egoPose.speed * cos(yawRad) - egoPose.vy * sin(yawRad);
+vy = egoPose.speed * sin(yawRad) + egoPose.vy * cos(yawRad);
 egoActor.Position = [egoPose.x, egoPose.y, egoPose.z];
 egoActor.Velocity = [vx, vy, 0];
 egoActor.Yaw = egoPose.yawDeg;
@@ -539,11 +577,11 @@ else
 end
 end
 
-function nextPose = invokeEgoPlant(egoPose, accelCmd, steerCmd, dt)
-if exist('stepEgoVehiclePlant', 'file') == 2
-    nextPose = stepEgoVehiclePlant(egoPose, accelCmd, steerCmd, dt);
-elseif exist('EgoVehiclePlant', 'class') == 8
-    nextPose = EgoVehiclePlant.step(egoPose, accelCmd, steerCmd, dt);
+function nextPose = invokeEgoPlant(egoPose, accelCmd, steerCmd, dt, plantCfg)
+if exist('EgoVehiclePlant', 'class') == 8
+    nextPose = EgoVehiclePlant.stepEgoVehiclePlant(egoPose, accelCmd, steerCmd, dt, plantCfg);
+elseif exist('stepEgoVehiclePlant', 'file') == 2
+    nextPose = stepEgoVehiclePlant(egoPose, accelCmd, steerCmd, dt, plantCfg);
 else
     error('runClosedLoopScenario:MissingPlant', 'Neither stepEgoVehiclePlant nor EgoVehiclePlant found on path.');
 end

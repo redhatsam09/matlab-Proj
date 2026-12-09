@@ -33,11 +33,12 @@ classdef SyntheticCameraRenderer
             if isfield(cameraCfg, 'drawBuildings') && ~isempty(cameraCfg.drawBuildings)
                 drawBuildings = logical(cameraCfg.drawBuildings);
             end
+            sensorEffects = SyntheticCameraRenderer.extractSensorEffects(cameraCfg);
 
             [img, pinMeta] = SyntheticCameraRenderer.renderSingleView( ...
                 'pinhole', assets.cameraSensor.Intrinsics, assets.cameraSensor.Intrinsics.ImageSize, ...
                 R_cam2world, C_world, R_world2cam, t_cam, ego, lights, leads, trees, weather, ...
-                assets, frameSeed, drawBuildings);
+                assets, frameSeed, drawBuildings, sensorEffects);
 
             renderFish = (nargout >= 2);
             if isfield(cameraCfg, 'renderFisheye') && ~isempty(cameraCfg.renderFisheye)
@@ -48,7 +49,7 @@ classdef SyntheticCameraRenderer
                 [fisheyeImg, fishMeta] = SyntheticCameraRenderer.renderSingleView( ...
                     'fisheye', assets.fisheyeScaled, assets.fisheyeScaled.ImageSize, ...
                     R_cam2world, C_world, R_world2cam, t_cam, ego, lights, leads, trees, weather, ...
-                    assets, frameSeed + 991, drawBuildings);
+                    assets, frameSeed + 991, drawBuildings, struct('sensorNoiseStd', 0.0, 'vignetteStrength', 0.0));
                 fishSize = assets.fisheyeScaled.ImageSize;
             else
                 fisheyeImg = zeros([assets.fisheyeScaled.ImageSize, 3], 'uint8');
@@ -67,15 +68,47 @@ classdef SyntheticCameraRenderer
             persistent cachedAssets;
             if isempty(cachedAssets)
                 d = '/MATLAB/toolbox/driving/core/drivingdata';
-                fcw = load(fullfile(d, 'FCWDemoMonoCameraSensor.mat'));
-                fi = load(fullfile(d, 'fisheyeCameraIntrinsics.mat'));
-                sr = load(fullfile(d, 'sim3d_SpatialReferences.mat'));
                 mapImg = imread(fullfile(d, 'sim3d_USCityBlock.jpg'));
 
                 cachedAssets = struct();
-                cachedAssets.cameraSensor = fcw.sensor;
-                cachedAssets.fisheyeOrig = fi.intrinsics;
-                cachedAssets.spatialRef = sr.spatialReference.USCityBlock;
+                hasDriving = license('test', 'Automated_Driving_Toolbox') && ...
+                    license('test', 'Video_and_Image_Blockset') && ...
+                    exist('monoCamera', 'file') == 2 && ...
+                    exist('fisheyeIntrinsics', 'file') == 2;
+                if hasDriving
+                    fcw = load(fullfile(d, 'FCWDemoMonoCameraSensor.mat'));
+                    fi = load(fullfile(d, 'fisheyeCameraIntrinsics.mat'));
+                    cachedAssets.cameraSensor = fcw.sensor;
+                    cachedAssets.fisheyeOrig = fi.intrinsics;
+                else
+                    camDef = createCustomCameraSensor('default_fcw');
+                    cachedAssets.cameraSensor = camDef.sensor;
+                    cachedAssets.fisheyeOrig = struct( ...
+                        'ImageSize', [1500, 2000], ...
+                        'MappingCoefficients', [875.0802, -3.0381e-04, -4.8147e-08, 1.7094e-11], ...
+                        'DistortionCenter', [1005.8, 743.0341], ...
+                        'StretchMatrix', eye(2));
+                end
+                cachedAssets.spatialRef = [];
+                if license('test', 'Image_Toolbox')
+                    sr = load(fullfile(d, 'sim3d_SpatialReferences.mat'));
+                    if isfield(sr, 'spatialReference') && isfield(sr.spatialReference, 'USCityBlock') && ...
+                            (isobject(sr.spatialReference.USCityBlock) || isstruct(sr.spatialReference.USCityBlock))
+                        cachedAssets.spatialRef = sr.spatialReference.USCityBlock;
+                    end
+                end
+                if isempty(cachedAssets.spatialRef)
+                    mapH = size(mapImg, 1);
+                    mapW = size(mapImg, 2);
+                    xLim = [-140, 120];
+                    yLim = [-100, 100];
+                    cachedAssets.spatialRef = struct( ...
+                        'XWorldLimits', xLim, ...
+                        'YWorldLimits', yLim, ...
+                        'PixelExtentInWorldX', (xLim(2) - xLim(1)) / mapW, ...
+                        'PixelExtentInWorldY', (yLim(2) - yLim(1)) / mapH, ...
+                        'ImageSize', [mapH, mapW]);
+                end
                 cachedAssets.mapSize = [size(mapImg, 1), size(mapImg, 2)];
                 cachedAssets.mapFlat = reshape(mapImg, [], 3); % Keep uint8 once in memory
                 cachedAssets.buildings = SyntheticCameraRenderer.buildCityBuildings();
@@ -87,7 +120,8 @@ classdef SyntheticCameraRenderer
                 assets.cameraSensor = cameraCfg.cameraSensor;
             end
             if isfield(cameraCfg, 'usCityMap') && isstruct(cameraCfg.usCityMap)
-                if isfield(cameraCfg.usCityMap, 'spatialRef') && ~isempty(cameraCfg.usCityMap.spatialRef)
+                if isfield(cameraCfg.usCityMap, 'spatialRef') && ...
+                        (isobject(cameraCfg.usCityMap.spatialRef) || isstruct(cameraCfg.usCityMap.spatialRef))
                     assets.spatialRef = cameraCfg.usCityMap.spatialRef;
                 end
             end
@@ -100,8 +134,43 @@ classdef SyntheticCameraRenderer
             s = fishTargetSize(1) / orig.ImageSize(1);
             a = orig.MappingCoefficients;
             scaledCoeffs = [a(1)*s, a(2)/s, a(3)/(s^2), a(4)/(s^3)];
-            assets.fisheyeScaled = fisheyeIntrinsics( ...
-                scaledCoeffs, fishTargetSize, orig.DistortionCenter * s, orig.StretchMatrix);
+            if license('test', 'Video_and_Image_Blockset') && exist('fisheyeIntrinsics', 'file') == 2 && isa(orig, 'fisheyeIntrinsics')
+                assets.fisheyeScaled = fisheyeIntrinsics( ...
+                    scaledCoeffs, fishTargetSize, orig.DistortionCenter * s, orig.StretchMatrix);
+            else
+                assets.fisheyeScaled = struct( ...
+                    'ImageSize', fishTargetSize, ...
+                    'MappingCoefficients', scaledCoeffs, ...
+                    'DistortionCenter', orig.DistortionCenter * s, ...
+                    'StretchMatrix', orig.StretchMatrix);
+            end
+        end
+
+        function effects = extractSensorEffects(cameraCfg)
+            effects = struct('sensorNoiseStd', 0.0, 'vignetteStrength', 0.0);
+            if ~isstruct(cameraCfg)
+                return;
+            end
+            meta = [];
+            if isfield(cameraCfg, 'cameraProfileMeta') && isstruct(cameraCfg.cameraProfileMeta)
+                meta = cameraCfg.cameraProfileMeta;
+            elseif isfield(cameraCfg, 'cameraProfile') && isstruct(cameraCfg.cameraProfile)
+                meta = cameraCfg.cameraProfile;
+            end
+            if ~isempty(meta)
+                if isfield(meta, 'sensorNoiseStd') && ~isempty(meta.sensorNoiseStd)
+                    effects.sensorNoiseStd = max(0.0, double(meta.sensorNoiseStd));
+                end
+                if isfield(meta, 'vignetteStrength') && ~isempty(meta.vignetteStrength)
+                    effects.vignetteStrength = max(0.0, double(meta.vignetteStrength));
+                end
+            end
+            if isfield(cameraCfg, 'sensorNoiseStd') && ~isempty(cameraCfg.sensorNoiseStd)
+                effects.sensorNoiseStd = max(0.0, double(cameraCfg.sensorNoiseStd));
+            end
+            if isfield(cameraCfg, 'vignetteStrength') && ~isempty(cameraCfg.vignetteStrength)
+                effects.vignetteStrength = max(0.0, double(cameraCfg.vignetteStrength));
+            end
         end
 
         function bldgs = buildCityBuildings()
@@ -204,7 +273,7 @@ classdef SyntheticCameraRenderer
 
         function [rgbUint8, viewMeta] = renderSingleView(mode, intr, imgSize, ...
                 R_cam2world, C_world, R_world2cam, t_cam, ego, lights, leads, trees, weather, ...
-                assets, frameSeed, drawBuildings)
+                assets, frameSeed, drawBuildings, sensorEffects)
 
             H = imgSize(1);
             W = imgSize(2);
@@ -292,6 +361,11 @@ classdef SyntheticCameraRenderer
             % 4. Apply Fog, Rain, Sun Glare & Sensor Noise
             canvas = SyntheticCameraRenderer.applyWeatherEffects( ...
                 canvas, depthMap, mode, intr, H, W, R_world2cam, weather, frameSeed);
+
+            if strcmp(mode, 'pinhole')
+                canvas = SyntheticCameraRenderer.applyCameraSensorEffects( ...
+                    canvas, intr, H, W, frameSeed, sensorEffects);
+            end
 
             rgbUint8 = uint8(min(255, max(0, round(canvas))));
             viewMeta = struct('lights', lightInfo(1:nLights), 'leads', leadInfo(1:nLeads));
@@ -1001,6 +1075,44 @@ classdef SyntheticCameraRenderer
                         canvas(:,:,ch) = min(255, canvas(:,:,ch) .* (1 - 0.55 * glareTotal) + glareRGB(ch) * glareTotal);
                     end
                 end
+            end
+        end
+
+        function canvas = applyCameraSensorEffects(canvas, intr, H, W, frameSeed, sensorEffects)
+            if ~isstruct(sensorEffects)
+                return;
+            end
+            vig = 0.0;
+            noiseStd = 0.0;
+            if isfield(sensorEffects, 'vignetteStrength') && ~isempty(sensorEffects.vignetteStrength)
+                vig = double(sensorEffects.vignetteStrength);
+            end
+            if isfield(sensorEffects, 'sensorNoiseStd') && ~isempty(sensorEffects.sensorNoiseStd)
+                noiseStd = double(sensorEffects.sensorNoiseStd);
+            end
+            if vig <= 0 && noiseStd <= 0
+                return;
+            end
+
+            % Radial optical vignetting (cos^4-like falloff around optical center)
+            if vig > 0
+                cx = intr.K(1, 3);
+                cy = intr.K(2, 3);
+                [ug, vg] = meshgrid(1:W, 1:H);
+                rMax = hypot(max(cx, W - cx), max(cy, H - cy));
+                rNorm = hypot(ug - cx, vg - cy) / max(1.0, rMax);
+                vigGain = max(0.35, 1.0 - min(0.85, vig) * (rNorm .^ 2));
+                for ch = 1:3
+                    canvas(:,:,ch) = canvas(:,:,ch) .* vigGain;
+                end
+            end
+
+            % Deterministic Gaussian sensor readout noise (normalized [0,1] std -> 8-bit DN)
+            if noiseStd > 0
+                seedVal = mod(round(abs(frameSeed)) + 1777, 2^31 - 1);
+                rs = RandStream('mt19937ar', 'Seed', max(1, seedVal));
+                sigmaDN = 255.0 * noiseStd;
+                canvas = canvas + randn(rs, H, W, 3) * sigmaDN;
             end
         end
 

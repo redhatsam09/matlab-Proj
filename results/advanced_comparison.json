@@ -1,0 +1,334 @@
+{
+  "timestamp": "2026-12-09T16:41:48",
+  "mode": "headless_plant_and_optics",
+  "hasDrivingToolbox": false,
+  "ranClosedLoop": false,
+  "cameraPreset": "weather_fog",
+  "dynamicsPreset": "lead_vehicle_red",
+  "cameraGeometry": [
+    {
+      "profileName": "default_fcw",
+      "label": "Default FCW",
+      "description": "Default FCW MonoCamera baseline (480x640, zero readout noise)",
+      "focalLengthPx": [
+        1260,
+        1100
+      ],
+      "principalPointPx": [
+        360,
+        245
+      ],
+      "imageSizePx": [
+        480,
+        640
+      ],
+      "hfovDeg": 28.500065395607187,
+      "vfovDeg": 24.616031634855851,
+      "radialDistortion": [
+        0,
+        0
+      ],
+      "sensorNoiseStd": 0,
+      "vignetteStrength": 0,
+      "usesToolboxObject": false,
+      "tlHeightPx40m": 28.875,
+      "tlHeightPx75m": 15.4,
+      "tlWidthPx40m": 13.229999999999999,
+      "fovWidthAt40m": 20.317460317460316,
+      "probeSuccess": false,
+      "probePredState": 0,
+      "probeConfidence": 0,
+      "probeBboxHeightPx": 0
+    },
+    {
+      "profileName": "ar0233_automotive",
+      "label": "AR0233 HDR",
+      "description": "Onsemi AR0233 2.6MP-inspired HDR automotive front camera",
+      "focalLengthPx": [
+        1420,
+        1420
+      ],
+      "principalPointPx": [
+        320,
+        240
+      ],
+      "imageSizePx": [
+        480,
+        640
+      ],
+      "hfovDeg": 25.39916897919473,
+      "vfovDeg": 19.186268525460676,
+      "radialDistortion": [
+        -0.12,
+        0.03
+      ],
+      "sensorNoiseStd": 0.008,
+      "vignetteStrength": 0.15,
+      "usesToolboxObject": false,
+      "tlHeightPx40m": 37.275,
+      "tlHeightPx75m": 19.88,
+      "tlWidthPx40m": 14.91,
+      "fovWidthAt40m": 18.028169014084504,
+      "probeSuccess": false,
+      "probePredState": 0,
+      "probeConfidence": 0,
+      "probeBboxHeightPx": 0
+    },
+    {
+      "profileName": "wide_fov_urban",
+      "label": "Wide FOV Urban",
+      "description": "Wide ~90 deg HFOV urban intersection front camera",
+      "focalLengthPx": [
+        340,
+        340
+      ],
+      "principalPointPx": [
+        320,
+        240
+      ],
+      "imageSizePx": [
+        480,
+        640
+      ],
+      "hfovDeg": 86.528590822143229,
+      "vfovDeg": 70.435185936385437,
+      "radialDistortion": [
+        -0.18,
+        0.05
+      ],
+      "sensorNoiseStd": 0.006,
+      "vignetteStrength": 0.25,
+      "usesToolboxObject": false,
+      "tlHeightPx40m": 8.925,
+      "tlHeightPx75m": 4.76,
+      "tlWidthPx40m": 3.5699999999999994,
+      "fovWidthAt40m": 75.294117647058826,
+      "probeSuccess": false,
+      "probePredState": 0,
+      "probeConfidence": 0,
+      "probeBboxHeightPx": 0
+    },
+    {
+      "profileName": "long_range_tele",
+      "label": "Long-Range Tele",
+      "description": "Narrow-FOV telephoto long-range front camera",
+      "focalLengthPx": [
+        1850,
+        1850
+      ],
+      "principalPointPx": [
+        320,
+        240
+      ],
+      "imageSizePx": [
+        480,
+        640
+      ],
+      "hfovDeg": 19.627035718509234,
+      "vfovDeg": 14.783367219905674,
+      "radialDistortion": [
+        -0.04,
+        0.01
+      ],
+      "sensorNoiseStd": 0.004,
+      "vignetteStrength": 0.08,
+      "usesToolboxObject": false,
+      "tlHeightPx40m": 48.5625,
+      "tlHeightPx75m": 25.9,
+      "tlWidthPx40m": 19.425,
+      "fovWidthAt40m": 13.83783783783784,
+      "probeSuccess": false,
+      "probePredState": 0,
+      "probeConfidence": 0,
+      "probeBboxHeightPx": 0
+    }
+  ],
+  "cameraClosedLoop": [
+    {
+      "profileName": "default_fcw",
+      "label": "Default FCW",
+      "ran": false,
+      "classificationAccuracyPct": -1,
+      "knownOnlyAccuracyPct": -1,
+      "lightDetectionRatePct": -1,
+      "lightDistRMSE_m": -1,
+      "falseGreenOnRedCount": -1,
+      "stopLineError_m": -1,
+      "collisionCount": -1,
+      "meanConfidence": -1
+    },
+    {
+      "profileName": "ar0233_automotive",
+      "label": "AR0233 HDR",
+      "ran": false,
+      "classificationAccuracyPct": -1,
+      "knownOnlyAccuracyPct": -1,
+      "lightDetectionRatePct": -1,
+      "lightDistRMSE_m": -1,
+      "falseGreenOnRedCount": -1,
+      "stopLineError_m": -1,
+      "collisionCount": -1,
+      "meanConfidence": -1
+    },
+    {
+      "profileName": "wide_fov_urban",
+      "label": "Wide FOV Urban",
+      "ran": false,
+      "classificationAccuracyPct": -1,
+      "knownOnlyAccuracyPct": -1,
+      "lightDetectionRatePct": -1,
+      "lightDistRMSE_m": -1,
+      "falseGreenOnRedCount": -1,
+      "stopLineError_m": -1,
+      "collisionCount": -1,
+      "meanConfidence": -1
+    },
+    {
+      "profileName": "long_range_tele",
+      "label": "Long-Range Tele",
+      "ran": false,
+      "classificationAccuracyPct": -1,
+      "knownOnlyAccuracyPct": -1,
+      "lightDetectionRatePct": -1,
+      "lightDistRMSE_m": -1,
+      "falseGreenOnRedCount": -1,
+      "stopLineError_m": -1,
+      "collisionCount": -1,
+      "meanConfidence": -1
+    }
+  ],
+  "dynamicsPlantBenchmark": [
+    {
+      "caseId": "kinematic",
+      "fidelity": "kinematic",
+      "roadFriction": 0.9,
+      "label": "Kinematic",
+      "brakingStopDist_m": 40.334999999999916,
+      "brakingStopTime_s": 3.7,
+      "brakingPeakDecel_mps2": -6,
+      "brakingMaxFrontLoad_N": 10465.007142857143,
+      "brakingMinRearLoad_N": 5721.4928571428572,
+      "cornerFinalVy_mps": 0,
+      "cornerPeakYawRate_rps": 0.39318827239597054,
+      "cornerPeakSlipAngle_deg": 0,
+      "cornerLateralShift_m": 28.323048324362642,
+      "coastFinalSpeed_mps": 25,
+      "coastSpeedDrop_mps": 0
+    },
+    {
+      "caseId": "lagged_aero",
+      "fidelity": "lagged_aero",
+      "roadFriction": 0.9,
+      "label": "Lagged + Aero",
+      "brakingStopDist_m": 41.637712073392713,
+      "brakingStopTime_s": 3.7,
+      "brakingPeakDecel_mps2": -6.1905979878069219,
+      "brakingMaxFrontLoad_N": 10525.658145405703,
+      "brakingMinRearLoad_N": 5660.8418545942968,
+      "cornerFinalVy_mps": 0,
+      "cornerPeakYawRate_rps": 0.39316619022638627,
+      "cornerPeakSlipAngle_deg": 0,
+      "cornerLateralShift_m": 27.603191022822042,
+      "coastFinalSpeed_mps": 23.717205946396156,
+      "coastSpeedDrop_mps": 1.282794053603844
+    },
+    {
+      "caseId": "dynamic_bicycle_dry",
+      "fidelity": "dynamic_bicycle",
+      "roadFriction": 0.9,
+      "label": "Dynamic Dry (mu=0.90)",
+      "brakingStopDist_m": 41.664782452613089,
+      "brakingStopTime_s": 3.7,
+      "brakingPeakDecel_mps2": -6.1862547799161405,
+      "brakingMaxFrontLoad_N": 10523.875201285027,
+      "brakingMinRearLoad_N": 5662.6247987149727,
+      "cornerFinalVy_mps": -0.44476034200867809,
+      "cornerPeakYawRate_rps": 0.31247842180949026,
+      "cornerPeakSlipAngle_deg": 1.9433814222677104,
+      "cornerLateralShift_m": 18.954869835421356,
+      "coastFinalSpeed_mps": 23.668165539171376,
+      "coastSpeedDrop_mps": 1.3318344608286239
+    },
+    {
+      "caseId": "dynamic_bicycle_wet",
+      "fidelity": "dynamic_bicycle",
+      "roadFriction": 0.62,
+      "label": "Dynamic Wet (mu=0.62)",
+      "brakingStopDist_m": 44.73510378469981,
+      "brakingStopTime_s": 4,
+      "brakingPeakDecel_mps2": -5.688682546066417,
+      "brakingMaxFrontLoad_N": 10365.457426338027,
+      "brakingMinRearLoad_N": 5821.0425736619727,
+      "cornerFinalVy_mps": -0.64948120661570308,
+      "cornerPeakYawRate_rps": 0.30728424920855085,
+      "cornerPeakSlipAngle_deg": 2.8428443013917204,
+      "cornerLateralShift_m": 18.052380099332822,
+      "coastFinalSpeed_mps": 23.668165539171376,
+      "coastSpeedDrop_mps": 1.3318344608286239
+    }
+  ],
+  "dynamicsClosedLoop": [
+    {
+      "caseId": "kinematic",
+      "fidelity": "kinematic",
+      "roadFriction": 0.9,
+      "label": "Kinematic",
+      "ran": false,
+      "stopLineMargin_m": -1,
+      "stopLineError_m": -1,
+      "minBumperGap_m": -1,
+      "collisionCount": -1,
+      "redLightViolations": -1,
+      "peakDecel_mps2": -1,
+      "maxSlipAngleDeg": -1
+    },
+    {
+      "caseId": "lagged_aero",
+      "fidelity": "lagged_aero",
+      "roadFriction": 0.9,
+      "label": "Lagged + Aero",
+      "ran": false,
+      "stopLineMargin_m": -1,
+      "stopLineError_m": -1,
+      "minBumperGap_m": -1,
+      "collisionCount": -1,
+      "redLightViolations": -1,
+      "peakDecel_mps2": -1,
+      "maxSlipAngleDeg": -1
+    },
+    {
+      "caseId": "dynamic_bicycle_dry",
+      "fidelity": "dynamic_bicycle",
+      "roadFriction": 0.9,
+      "label": "Dynamic Dry (mu=0.90)",
+      "ran": false,
+      "stopLineMargin_m": -1,
+      "stopLineError_m": -1,
+      "minBumperGap_m": -1,
+      "collisionCount": -1,
+      "redLightViolations": -1,
+      "peakDecel_mps2": -1,
+      "maxSlipAngleDeg": -1
+    },
+    {
+      "caseId": "dynamic_bicycle_wet",
+      "fidelity": "dynamic_bicycle",
+      "roadFriction": 0.62,
+      "label": "Dynamic Wet (mu=0.62)",
+      "ran": false,
+      "stopLineMargin_m": -1,
+      "stopLineError_m": -1,
+      "minBumperGap_m": -1,
+      "collisionCount": -1,
+      "redLightViolations": -1,
+      "peakDecel_mps2": -1,
+      "maxSlipAngleDeg": -1
+    }
+  ],
+  "artifacts": {
+    "fig4Path": "/MATLAB Drive/tln_project/results/fig4_advanced_comparison.png",
+    "jsonPath": "/MATLAB Drive/tln_project/results/advanced_comparison.json",
+    "fig4Saved": false,
+    "jsonSaved": false
+  }
+}

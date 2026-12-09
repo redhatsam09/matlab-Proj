@@ -8,12 +8,14 @@ Closed-loop **MATLAB®**, **Simulink®**, **Stateflow®**, and **Unreal Engine®
 
 ```mermaid
 flowchart LR
-    S["US City Block Scene and 11 Presets"] --> M["Multi-Sensor Suite (Pinhole Camera, Fisheye Camera, LiDAR, Radar)"]
+    S["US City Block Scene and 11 Presets"] --> CAM["Custom Camera Profile (default_fcw, ar0233_automotive, wide_fov_urban, long_range_tele)"]
+    CAM --> M["Multi-Sensor Suite (Pinhole, Fisheye, LiDAR, Radar)"]
     M --> P["Perception and Sensor Fusion (detectTrafficLightState + fuseIntersectionPerception)"]
     P --> SF["Stateflow Decision Logic (TrafficLightController & EgoNegotiationPlanner)"]
-    SF --> C["MPC + Stanley Controller and Vehicle Plant"]
-    C -->|"Ego Pose Feedback"| S
-    C --> E["Closed-Loop Evaluation and 3D Demo"]
+    SF --> C["MPC + Stanley Controller"]
+    C --> PL["Multi-Fidelity EgoVehiclePlant (kinematic, lagged_aero, dynamic_bicycle)"]
+    PL -->|"Ego Pose Feedback"| S
+    PL --> E["Closed-Loop Evaluation, runAdvancedComparison, and 3D Demo"]
 ```
 
 ---
@@ -68,8 +70,8 @@ stateDiagram-v2
 ### 1. Interactive 3D Demo Dashboard (`runDemo.m`)
 Works in **MATLAB Desktop** and **MATLAB Browser** without requiring a GPU or Unreal Engine runtime. Runs closed-loop perception, sensor fusion, and Stateflow control, then plays a 16:9 (`1440x810`) synchronized 4-panel dashboard:
 
-1. **3D US City Block Chase World:** Aerial street texture (`sim3d_USCityBlock.jpg`), 3D buildings, roadside `TreeOccluder` trunks & multi-lobe canopies, `TrafficLightRig` poles/gantries with glowing R/Y/G bulbs, sculpted Ego & Lead cars with brake lights, **3D LiDAR visualization** (`12 m` and `24 m` ego-centered scan rings, rotating sweep ray, and range/height-colored `scatter3` returns from buildings, curbs, trees, lights, and lead vehicle), and **3D weather visuals** (animated rain streaks for `weather_rain`, translucent haze curtains + LiDAR range attenuation for `weather_fog`, low-angle sun halo/glare fan for `weather_glare`, and active weather HUD tags).
-2. **Ego Dashcam Perception:** `480x640` synthetic pinhole view with predicted bounding box, state/confidence badge, and fused range HUD.
+1. **3D US City Block Chase World:** Aerial street texture (`sim3d_USCityBlock.jpg`), 3D buildings, roadside `TreeOccluder` trunks & multi-lobe canopies, `TrafficLightRig` poles/gantries with glowing R/Y/G bulbs, sculpted Ego & Lead cars with brake lights, **3D LiDAR visualization** (`12 m` and `24 m` ego-centered scan rings, rotating sweep ray, and range/height-colored `scatter3` returns from buildings, curbs, trees, lights, and lead vehicle), **3D weather visuals** (animated rain streaks for `weather_rain`, translucent haze curtains + LiDAR range attenuation for `weather_fog`, low-angle sun halo/glare fan for `weather_glare`), and an active HUD/banner displaying the Camera Profile, Vehicle Fidelity, and tire-road friction `mu`.
+2. **Ego Dashcam Perception:** `480x640` synthetic pinhole view (with active profile intrinsics, vignetting, and sensor readout noise) plus predicted bounding box, state/confidence badge, and fused range HUD.
 3. **2D US City Block Top-Down Map:** Geo-referenced map with reference path, stop line, ego trajectory trail, lead marker, and signal state.
 4. **Live Telemetry:** Dual-axis plot of actual vs. Stateflow target speed, fused light distance, stop-line gap, and lead-vehicle gap.
 
@@ -81,6 +83,7 @@ runDemo('weather_fog')               % Atmospheric fog curtains & LiDAR range at
 runDemo('weather_glare')             % Sun glare halo & contrast normalization
 runDemo('tree_occlusion_heavy')      % Heavy canopy occlusion & hysteresis persistence
 runDemo('multi_orientation')         % Hanging horizontal/vertical + pole-mounted rigs
+runDemo('weather_rain', struct('cameraProfile', 'ar0233_automotive', 'vehicleFidelity', 'dynamic_bicycle'))
 runDemo('lead_vehicle_red', struct('saveVideo', true)) % Exports results/demo_lead_vehicle_red.avi
 ```
 
@@ -92,6 +95,9 @@ runDemo('lead_vehicle_red', struct('saveVideo', true)) % Exports results/demo_le
 | `maxDuration` | `16.0` | Simulation duration in seconds |
 | `saveVideo` | `false` | Export Motion JPEG AVI to `results/demo_<preset>.avi` |
 | `openSimulink` | `false` | Also open `models/tln_closed_loop_sf.slx` |
+| `cameraProfile` | `'default_fcw'` | Camera profile (`'default_fcw'`, `'ar0233_automotive'`, `'wide_fov_urban'`, `'long_range_tele'`) |
+| `vehicleFidelity` | `'kinematic'` | Vehicle dynamics model (`'kinematic'`, `'lagged_aero'`, `'dynamic_bicycle'`) |
+| `roadFriction` | `[]` *(auto)* | Tire-road friction `mu` override (`0.62` auto in `weather_rain` for non-kinematic models, else `0.90`) |
 
 ### 2. Full Pipeline (Build Models + 11-Scenario Benchmark + Plots)
 ```matlab
@@ -99,7 +105,21 @@ cd('/MATLAB Drive/tln_project');
 out = runProject();
 ```
 
-### 3. Simulink & Stateflow Models
+### 3. Advanced Camera & Dynamics Comparison (`runAdvancedComparison.m`)
+Compares all **4 camera profiles** (optical geometry + synthetic perception probe, plus closed-loop when `Automated_Driving_Toolbox` is licensed) and all **4 vehicle dynamics configurations** (`kinematic`, `lagged_aero`, `dynamic_bicycle` dry `mu=0.90`, `dynamic_bicycle` wet `mu=0.62` via pure-plant braking/cornering/coast-down benchmarks, plus closed-loop when licensed):
+
+```matlab
+cd('/MATLAB Drive/tln_project');
+addpath(genpath('src'), 'models');
+
+comp = runAdvancedComparison();
+comp = runAdvancedComparison(struct('cameraPreset', 'baseline', 'dynamicsPreset', 'lead_vehicle_red', 'maxDuration', 14.0));
+```
+
+- Writes `results/advanced_comparison.json` in all environments (`headless_plant_and_optics` mode when running headless `-batch`, `full_closed_loop` when `Automated_Driving_Toolbox` is available).
+- Exports `results/fig4_advanced_comparison.png` when running with MATLAB Desktop/Browser UI (`desktop('-inuse') == true`).
+
+### 4. Simulink & Stateflow Models
 ```matlab
 cd('/MATLAB Drive/tln_project');
 addpath(genpath('src'), 'models');
@@ -108,7 +128,7 @@ open_system('tln_closed_loop_sf');   % Closed-loop Stateflow + Longitudinal Cont
 open_system('tln_unreal_sim3d');     % Unreal Engine Sim3D US City Block diagram
 ```
 
-### 4. Standalone Unreal Engine Sim3D Runner (`runUnrealScene3D.m`)
+### 5. Standalone Unreal Engine Sim3D Runner (`runUnrealScene3D.m`)
 Runs a live `sim3d.World` `USCityBlock` closed-loop scene with `sim3d.auto.PassengerVehicle`, multi-orientation `TrafficLightRig` poles/arms/housings/bulbs, `TreeOccluder` trunks & canopies, `WeatherConfiguration`, and `sim3d.sensors.Camera` / `FisheyeCamera` / `Lidar`:
 
 ```matlab
@@ -133,10 +153,11 @@ status = runUnrealScene3D(struct('lightMode', 'pole_mounted', 'treeLevel', 'part
 
 > **Vulkan SM5 / GPU Preflight Behavior:** Before calling `sim3d.World`, `runUnrealScene3D` inspects hardware GPU availability (`/dev/dri`, `libcuda.so`, or `nvidia-smi -L`) and non-software Vulkan ICD manifests in `/etc/vulkan/icd.d` and `/usr/share/vulkan/icd.d` (excluding `swiftshader` and `lvp`). On headless or CPU/browser MATLAB hosts without a hardware Vulkan SM5 GPU, it exits cleanly with diagnostics in `status.reason` (plus resolved `preset`, `lightMode`, `treeLevel`, `weather`, `numTrafficLights`, and `numTrees`) instead of crashing UE5.4 `AutoVrtlEnv` with `SIGSEGV`.
 
-### 5. Verification Test Suite (19 `matlab.unittest` Cases)
+### 6. Verification Test Suite (26 `matlab.unittest` Cases across 5 Suites)
 ```matlab
 cd('/MATLAB Drive/tln_project/tests');
-results = runAllTests();
+results = runAllTests();                        % Full 26-test suite (requires licensed toolboxes for suites 1-4)
+advResults = runtests('testAdvancedModels.m');  % 7 headless-safe camera & multi-fidelity plant tests
 ```
 
 ---
@@ -169,17 +190,52 @@ Evaluated across **11 scenarios** and **`2,840` forward-approach frames** (see [
 
 ---
 
+## Custom Camera Sensor Profiles & Multi-Fidelity Vehicle Dynamics
+
+### Custom Automotive Camera Sensor Profiles (`createCustomCameraSensor.m`)
+`createCustomCameraSensor(profileName, options)` builds calibrated front-facing camera sensors (`monoCamera` when Automated Driving Toolbox and Computer Vision Toolbox are licensed, or a field-compatible struct in headless mode), supporting optional `imageSize` scaling, extrinsic overrides (`height`, `pitch`, `yaw`, `roll`, `sensorLocation`), `radialDistortion`, `sensorNoiseStd`, and `vignetteStrength`:
+
+| Camera Profile | Focal Length (px) | Optical Center (px) | HFOV / VFOV | Radial Distortion `[k1, k2]` | Readout Noise Std | Vignette Strength | 40 m TL Height |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `default_fcw` | `[1260, 1100]` | `[360, 245]` | `28.50° / 24.62°` | `[0.00, 0.00]` | `0.000` | `0.00` | `28.88 px` |
+| `ar0233_automotive` | `[1420, 1420]` | `[320, 240]` | `25.40° / 19.19°` | `[-0.12, 0.03]` | `0.008` | `0.15` | `37.28 px` |
+| `wide_fov_urban` | `[340, 340]` | `[320, 240]` | `86.53° / 70.44°` | `[-0.18, 0.05]` | `0.006` | `0.25` | `8.93 px` |
+| `long_range_tele` | `[1850, 1850]` | `[320, 240]` | `19.63° / 14.78°` | `[-0.04, 0.01]` | `0.004` | `0.08` | `48.56 px` |
+
+- **Optical Distortion & Noise Modeling:** `createCustomCameraSensor` parameterizes `RadialDistortion` (`[k1, k2]`) on `cameraIntrinsics` / `.Intrinsics` alongside `sensorNoiseStd` and `vignetteStrength`. `SyntheticCameraRenderer.m` reads `cameraProfileMeta` from `cameraCfg` and applies radial optical vignetting around the principal point (`1 - min(0.85, vignetteStrength) * rNorm^2`, floored at `0.35`) plus deterministic Gaussian readout noise (`sigmaDN = 255 * sensorNoiseStd`, seeded per frame via `RandStream('mt19937ar', ...)`), while keeping `default_fcw` bit-for-bit identical to the `FCWDemoMonoCameraSensor.mat` baseline.
+
+### Multi-Fidelity Vehicle Dynamics (`EgoVehiclePlant.m`)
+`EgoVehiclePlant` and `stepEgoVehiclePlant(egoPose, accelCmd, steerCmd, dt, cfg)` support 3 selectable fidelity levels via `cfg.fidelity` (or `options.vehicleFidelity` in `runClosedLoopScenario` / `runDemo`), preserving `[x, y, z, yawDeg, speed, accel]` and outputting `[fidelity, vy, yawRateRad, slipAngleDeg, frontLoadN, rearLoadN]`:
+
+1. **`kinematic`** *(default)*: Exact kinematic bicycle model (`wheelbase = 2.8 m`) with instantaneous actuator response and zero aero/rolling drag.
+2. **`lagged_aero`**: Adds first-order powertrain/brake actuator lag (`tauAccel = 0.22 s`, `tauBrake = 0.14 s`), aerodynamic drag (`rho = 1.225 kg/m³`, `Cd = 0.30`, `frontalArea = 2.25 m²`, `mass = 1650 kg`), rolling resistance (`Crr = 0.012`), and optional `gradeDeg`.
+3. **`dynamic_bicycle`**: RK4 sub-stepped (`dtSub <= 0.002 s`) 3-DOF planar dynamic bicycle (`mass = 1650 kg`, `Iz = 2850 kg·m²`, `lf = 1.32 m`, `lr = 1.48 m`, `cgHeight = 0.54 m`, `Cf = 75000 N/rad`, `Cr = 82000 N/rad`) with longitudinal weight transfer under acceleration/braking, Pacejka-like `tanh` lateral tire saturation, combined friction-circle longitudinal/lateral grip cap scaled by `roadFriction` (`mu`, default `0.90` dry or `0.62` wet on `weather_rain`), actuator lag, aero/rolling drag, and smooth low-speed blend (`v <= 0.5 m/s`).
+
+Headless pure-plant verification metrics from [`results/advanced_comparison.json`](results/advanced_comparison.json) (`mode = "headless_plant_and_optics"`):
+
+| Dynamics Case | Road Friction (`mu`) | `22 m/s` Braking Dist (`-6.0 m/s²`) | `25 m/s` `5 s` Coast Speed Drop | `18 m/s` `3.5°` Corner Peak `\|slip\|` | Max Front / Min Rear Load (`N`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `kinematic` | `0.90` | `40.34 m` | `0.00 m/s` | `0.00°` | `10,465.0 / 5,721.5` |
+| `lagged_aero` | `0.90` | `41.64 m` | `1.28 m/s` | `0.00°` | `10,525.7 / 5,660.8` |
+| `dynamic_bicycle` (Dry) | `0.90` | `41.66 m` | `1.33 m/s` | `1.94°` | `10,523.9 / 5,662.6` |
+| `dynamic_bicycle` (Wet) | `0.62` | `44.74 m` | `1.33 m/s` | `2.84°` | `10,365.5 / 5,821.0` |
+
+> **Headless vs. MATLAB Browser Scope:** `results/advanced_comparison.json` and `tests/testAdvancedModels.m` (`7/7` passing) were verified in headless `/MATLAB/bin/matlab -batch` mode without `Automated_Driving_Toolbox` or `Image_Toolbox`. Full closed-loop camera/dynamics comparisons (`results/fig4_advanced_comparison.png`) and the 19 toolbox-dependent tests in suites 1–4 require MATLAB Desktop/Browser with the listed toolboxes.
+
+---
+
 ## Project Structure
 
-- [`runDemo.m`](runDemo.m) — Interactive 16:9 3D City (with LiDAR rings/point cloud & weather visuals) + Dashcam + 2D Map + Telemetry live simulation & AVI exporter.
+- [`runDemo.m`](runDemo.m) — Interactive 16:9 3D City (with LiDAR rings/point cloud & weather visuals) + Dashcam + 2D Map + Telemetry live simulation & AVI exporter supporting `cameraProfile`, `vehicleFidelity`, and `roadFriction`.
 - [`runProject.m`](runProject.m) — Top-level pipeline: builds `.slx` models, runs all 11 benchmark presets, and generates `results/` metrics and PNG figures.
 - **Scene & Environment (`src/scene/`)**
-  - [`createUSCityIntersectionScenario.m`](src/scene/createUSCityIntersectionScenario.m) — Builds `drivingScenario` + `sim3d_USCityBlock.jpg` map/spatial-reference configurations for all 11 presets.
+  - [`createUSCityIntersectionScenario.m`](src/scene/createUSCityIntersectionScenario.m) — Builds `drivingScenario` + `sim3d_USCityBlock.jpg` map/spatial-reference configurations for all 11 presets, with `options.cameraProfile` support.
   - [`TrafficLightRig.m`](src/scene/TrafficLightRig.m) — 3D traffic light geometries (`hanging_vertical`, `hanging_horizontal`, `pole_vertical`, `multi_orientation`) and signal phase helpers.
   - [`TreeOccluder.m`](src/scene/TreeOccluder.m) — Roadside trunks and multi-lobe foliage canopies (`none`, `baseline`, `partial`, `heavy`).
   - [`WeatherModel.m`](src/scene/WeatherModel.m) — Atmospheric presets (`clear`, `rain`, `fog`, `glare`).
 - **Sensors (`src/sensors/`)**
-  - [`SyntheticCameraRenderer.m`](src/sensors/SyntheticCameraRenderer.m) & [`renderCameraFrame.m`](src/sensors/renderCameraFrame.m) — 3D-to-2D projective pinhole (`480x640`) and fisheye camera renderer with US City Block ground texture, buildings, vehicles, lights, tree occlusion, fog, rain streaks, and sun glare.
+  - [`createCustomCameraSensor.m`](src/sensors/createCustomCameraSensor.m) — Calibrated camera profile factory (`default_fcw`, `ar0233_automotive`, `wide_fov_urban`, `long_range_tele`) with `monoCamera` or headless struct fallback.
+  - [`SyntheticCameraRenderer.m`](src/sensors/SyntheticCameraRenderer.m) & [`renderCameraFrame.m`](src/sensors/renderCameraFrame.m) — 3D-to-2D projective pinhole (`480x640`) and fisheye camera renderer with US City Block ground texture, buildings, vehicles, lights, tree occlusion, weather effects, radial optical vignetting, and deterministic Gaussian readout noise.
   - [`MultiSensorSuite.m`](src/sensors/MultiSensorSuite.m) — Wraps `visionDetectionGenerator`, `drivingRadarDataGenerator`, and `lidarPointCloudGenerator` augmented with 3D traffic light and tree point clouds.
 - **Perception & Fusion (`src/perception/`)**
   - [`detectTrafficLightState.m`](src/perception/detectTrafficLightState.m) — Pixel-only traffic light state (`0=Unknown, 1=Green, 2=Yellow, 3=Red`) and bounding-box detector with adaptive haze/glare normalization, CLAHE, HSV/LAB/opponent segmentation, dark-housing verification, fisheye fallback, and temporal hysteresis.
@@ -188,13 +244,13 @@ Evaluated across **11 scenarios** and **`2,840` forward-approach frames** (see [
   - [`buildTLNModels.m`](src/stateflow/buildTLNModels.m) — Programmatically builds `models/tln_closed_loop_sf.slx` with `TrafficLightController`, `EgoNegotiationPlanner`, and `Longitudinal Controller Stanley`.
   - [`stepTLNStateflow.m`](src/stateflow/stepTLNStateflow.m) — Discrete Stateflow-synchronized traffic light & ego negotiation step function.
   - [`LongitudinalNegotiationController.m`](src/control/LongitudinalNegotiationController.m) & [`stepLongitudinalController.m`](src/control/stepLongitudinalController.m) — MPC (`mpcmove`) + kinematic safety shield + Stanley lateral path tracker.
-  - [`EgoVehiclePlant.m`](src/control/EgoVehiclePlant.m) & [`stepEgoVehiclePlant.m`](src/control/stepEgoVehiclePlant.m) — Kinematic bicycle vehicle plant.
+  - [`EgoVehiclePlant.m`](src/control/EgoVehiclePlant.m) & [`stepEgoVehiclePlant.m`](src/control/stepEgoVehiclePlant.m) — Multi-fidelity vehicle plant (`kinematic`, `lagged_aero`, and 3-DOF `dynamic_bicycle` with load transfer & wet/dry grip).
 - **Unreal Engine Sim3D (`src/unreal/`)**
   - [`buildUnrealSim3DModel.m`](src/unreal/buildUnrealSim3DModel.m) — Builds `models/tln_unreal_sim3d.slx` targeting `US City Block` with weather configuration, `EgoVehicle3D`, `LeadVehicle3D`, `PinholeCamera3D`, `FisheyeCamera3D`, `Lidar3D`, dynamic traffic light actors, and Stateflow control.
   - [`runUnrealScene3D.m`](src/unreal/runUnrealScene3D.m) — Standalone `sim3d.World` runner with preset/`lightMode`/`treeLevel` rig & tree spawning and hardware Vulkan SM5 / GPU preflight check.
 - **Evaluation & Tests (`src/eval/`, `tests/`)**
-  - [`runClosedLoopScenario.m`](src/eval/runClosedLoopScenario.m), [`runBenchmarkSuite.m`](src/eval/runBenchmarkSuite.m), [`plotBenchmarkResults.m`](src/eval/plotBenchmarkResults.m)
-  - [`runAllTests.m`](tests/runAllTests.m) — Executes all 19 `matlab.unittest` tests across `testSceneSensors`, `testPerceptionFusion`, `testStateflowControl`, and `testClosedLoopIntegration`.
+  - [`runClosedLoopScenario.m`](src/eval/runClosedLoopScenario.m), [`runBenchmarkSuite.m`](src/eval/runBenchmarkSuite.m), [`plotBenchmarkResults.m`](src/eval/plotBenchmarkResults.m), [`runAdvancedComparison.m`](src/eval/runAdvancedComparison.m)
+  - [`runAllTests.m`](tests/runAllTests.m) — Executes all **26** `matlab.unittest` tests across 5 suites: `testSceneSensors` (5), `testPerceptionFusion` (5), `testStateflowControl` (5), `testClosedLoopIntegration` (4) *(verified in licensed MATLAB Browser)*, and [`testAdvancedModels.m`](tests/testAdvancedModels.m) (7) *(verified 7/7 passing in headless `-batch`)*.
 
 ---
 

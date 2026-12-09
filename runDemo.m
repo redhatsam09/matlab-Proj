@@ -19,17 +19,21 @@ function res = runDemo(presetName, options)
 %     'weather_glare'
 %
 %   Options:
-%     frameStride  - Render every Nth 0.05s step (default 3 -> 0.15s/frame)
-%     pauseSec     - Delay between frames in seconds (default 0.02)
-%     maxDuration  - Simulation duration in seconds (default 16.0)
-%     saveVideo    - true to export results/demo_<preset>.avi (default false)
-%     openSimulink - true to also open tln_closed_loop_sf.slx (default false)
+%     frameStride     - Render every Nth 0.05s step (default 3 -> 0.15s/frame)
+%     pauseSec        - Delay between frames in seconds (default 0.02)
+%     maxDuration     - Simulation duration in seconds (default 16.0)
+%     saveVideo       - true to export results/demo_<preset>.avi (default false)
+%     openSimulink    - true to also open tln_closed_loop_sf.slx (default false)
+%     cameraProfile   - 'default_fcw' (default), 'ar0233_automotive',
+%                       'wide_fov_urban', or 'long_range_tele'
+%     vehicleFidelity - 'kinematic' (default), 'lagged_aero', or 'dynamic_bicycle'
+%     roadFriction    - Optional tire-road friction mu (auto 0.62 in rain)
 %
 %   Examples:
 %     runDemo
 %     runDemo('weather_rain')
 %     runDemo('tree_occlusion_heavy')
-%     runDemo('multi_orientation', struct('saveVideo', true))
+%     runDemo('weather_rain', struct('cameraProfile', 'ar0233_automotive', 'vehicleFidelity', 'dynamic_bicycle'))
 
 if nargin < 1 || isempty(presetName)
     presetName = 'lead_vehicle_red';
@@ -42,11 +46,14 @@ projectRoot = fileparts(mfilename('fullpath'));
 cd(projectRoot);
 addpath(genpath(fullfile(projectRoot, 'src')), fullfile(projectRoot, 'models'));
 
-frameStride  = getOpt(options, 'frameStride', 3);
-pauseSec     = getOpt(options, 'pauseSec', 0.02);
-maxDuration  = getOpt(options, 'maxDuration', 16.0);
-saveVideo    = logical(getOpt(options, 'saveVideo', false));
-openSimulink = logical(getOpt(options, 'openSimulink', false));
+frameStride     = getOpt(options, 'frameStride', 3);
+pauseSec        = getOpt(options, 'pauseSec', 0.02);
+maxDuration     = getOpt(options, 'maxDuration', 16.0);
+saveVideo       = logical(getOpt(options, 'saveVideo', false));
+openSimulink    = logical(getOpt(options, 'openSimulink', false));
+cameraProfile   = lower(strtrim(char(string(getOpt(options, 'cameraProfile', 'default_fcw')))));
+vehicleFidelity = lower(strtrim(char(string(getOpt(options, 'vehicleFidelity', 'kinematic')))));
+roadFrictionOpt = getOpt(options, 'roadFriction', []);
 
 % Open 16:9 widescreen figure immediately with loading status
 dashFig = figure('Color', [0.10 0.11 0.14], ...
@@ -59,9 +66,16 @@ text(axInit, 0.5, 0.45, 'Running 3D Camera + LiDAR + Radar + Sensor Fusion + Sta
     'HorizontalAlignment', 'center', 'FontSize', 12, 'Color', [0.70 0.75 0.82]);
 drawnow;
 
-fprintf('=== Running TLN Demo Simulation (%s) ===\n', char(presetName));
-res = runClosedLoopScenario(presetName, struct('verbose', true, 'saveFrames', false, 'maxDuration', maxDuration));
-cfg = createUSCityIntersectionScenario(presetName, struct('simDuration', maxDuration));
+fprintf('=== Running TLN Demo Simulation (%s | cam=%s | plant=%s) ===\n', ...
+    char(presetName), cameraProfile, vehicleFidelity);
+simOpts = struct('verbose', true, 'saveFrames', false, 'maxDuration', maxDuration, ...
+    'cameraProfile', cameraProfile, 'vehicleFidelity', vehicleFidelity);
+if ~isempty(roadFrictionOpt)
+    simOpts.roadFriction = roadFrictionOpt;
+end
+res = runClosedLoopScenario(presetName, simOpts);
+cfg = createUSCityIntersectionScenario(presetName, struct('simDuration', maxDuration, 'cameraProfile', cameraProfile));
+simCfgInfo = res.config;
 
 if ~isvalid(dashFig)
     return;
@@ -93,8 +107,8 @@ end
 % 3x5 layout: Left 3x3 = Rich 3D City World | Right 3x2 = Dashcam, 2D Map, Telemetry
 tl = tiledlayout(dashFig, 3, 5, 'TileSpacing', 'compact', 'Padding', 'compact');
 sgTitleHandle = title(tl, buildBannerTitle(presetName, 0, res.light.trueState(1), ...
-    res.control.behaviorLabel{1}, res.ego.speed(1)), ...
-    'FontSize', 13, 'FontWeight', 'bold', 'Color', [0.96 0.97 0.99]);
+    res.control.behaviorLabel{1}, res.ego.speed(1), simCfgInfo), ...
+    'FontSize', 12, 'FontWeight', 'bold', 'Color', [0.96 0.97 0.99]);
 
 % =========================================================================
 % PANEL 1 (Left 3x3): Rich 3D US City Block Chase World
@@ -103,7 +117,7 @@ ax3D = nexttile(tl, 1, [3, 3]);
 lights = cfg.lights;
 primaryIdx = findPrimaryLight(lights);
 lights = setLightsAtState(lights, res.light.trueState(1));
-scene3D = build3DCityWorld(ax3D, cfg, lights, primaryIdx);
+scene3D = build3DCityWorld(ax3D, cfg, lights, primaryIdx, simCfgInfo);
 
 % =========================================================================
 % PANEL 2 (Top-Right): 3D Synthetic Dashcam + Perception Overlay
@@ -111,6 +125,9 @@ scene3D = build3DCityWorld(ax3D, cfg, lights, primaryIdx);
 axCam = nexttile(tl, 4, [1, 2]);
 camCfg = struct('cameraSensor', cfg.cameraSensor, 'usCityMap', cfg.usCityMap, ...
     'renderFisheye', false, 'drawBuildings', true);
+if isfield(cfg, 'cameraProfile') && isstruct(cfg.cameraProfile)
+    camCfg.cameraProfileMeta = cfg.cameraProfile;
+end
 initPose = buildEgoPoseAtStep(res, 1);
 initLead = buildLeadAtStep(res, 1);
 [initImg, ~, ~] = SyntheticCameraRenderer.renderCameraFrame( ...
@@ -248,7 +265,7 @@ for idx = 1:numel(stepList)
 
     % 5. Update Banner
     set(sgTitleHandle, 'String', buildBannerTitle(presetName, res.time(k), ...
-        res.light.trueState(k), res.control.behaviorLabel{k}, res.ego.speed(k)));
+        res.light.trueState(k), res.control.behaviorLabel{k}, res.ego.speed(k), simCfgInfo));
 
     drawnow limitrate;
     if ~isempty(vidWriter)
@@ -267,7 +284,10 @@ end
 %  3D US CITY BLOCK SCENE BUILDER & UPDATER
 % ========================================================================
 
-function s3 = build3DCityWorld(ax, cfg, lights, primaryIdx)
+function s3 = build3DCityWorld(ax, cfg, lights, primaryIdx, simCfgInfo)
+if nargin < 5 || ~isstruct(simCfgInfo)
+    simCfgInfo = struct('cameraProfile', 'default_fcw', 'vehicleFidelity', 'kinematic', 'roadFriction', 0.90);
+end
 hold(ax, 'on');
 axis(ax, 'equal');
 axis(ax, 'vis3d');
@@ -387,6 +407,7 @@ hold(ax, 'off');
 
 s3 = struct('ax', ax, 'tlHandles', {tlHandles}, 'egoCar', egoCar, 'leadCar', leadCar, ...
     'lidarVis', lidarVis, 'weatherVis', weatherVis, 'weather', w, ...
+    'simCfgInfo', simCfgInfo, ...
     'hLightRay', hLightRay, 'hLeadRay', hLeadRay, 'hHud3D', hHud3D);
 end
 
@@ -448,12 +469,14 @@ else
     set(s3.hLeadRay, 'Visible', 'off');
 end
 
-% Floating HUD label above ego vehicle (includes active weather tag)
-hudStr = sprintf('EGO %.1f m/s | Light %.1fm', egoPose.speed, fusedLightDist);
+% Floating HUD label above ego vehicle (includes active weather, camera profile, and dynamics fidelity)
+hudLine1 = sprintf('EGO %.1f m/s | Light %.1fm', egoPose.speed, fusedLightDist);
 if ~isempty(s3.weatherVis.tag)
-    hudStr = [hudStr, ' | ', s3.weatherVis.tag];
+    hudLine1 = [hudLine1, ' | ', s3.weatherVis.tag];
 end
-set(s3.hHud3D, 'Position', [egoPose.x, egoPose.y, 4.2], 'String', hudStr);
+hudLine2 = sprintf('Cam: %s | Plant: %s (mu=%.2f)', ...
+    s3.simCfgInfo.cameraProfile, s3.simCfgInfo.vehicleFidelity, s3.simCfgInfo.roadFriction);
+set(s3.hHud3D, 'Position', [egoPose.x, egoPose.y, 4.4], 'String', {hudLine1, hudLine2});
 
 % Smooth 3D Chase Camera behind ego vehicle
 camPos = [egoPose.x - 16.5*cYaw - 2.2*sYaw, egoPose.y - 16.5*sYaw + 2.2*cYaw, 5.8];
@@ -884,9 +907,13 @@ switch int32(st)
 end
 end
 
-function str = buildBannerTitle(presetName, t, tlState, behLabel, spd)
-str = sprintf('TLN 3D Demo [%s]  |  t = %.2fs  |  Signal: %s  |  Stateflow: %s  |  Speed: %.1f m/s', ...
-    strrep(char(presetName), '_', ' '), t, stateName(tlState), char(behLabel), spd);
+function str = buildBannerTitle(presetName, t, tlState, behLabel, spd, simCfgInfo)
+if nargin < 6 || ~isstruct(simCfgInfo)
+    simCfgInfo = struct('cameraProfile', 'default_fcw', 'vehicleFidelity', 'kinematic', 'roadFriction', 0.90);
+end
+str = sprintf('TLN 3D Demo [%s | Cam: %s | Plant: %s (mu=%.2f)]  |  t = %.2fs  |  Signal: %s  |  Stateflow: %s  |  Speed: %.1f m/s', ...
+    strrep(char(presetName), '_', ' '), simCfgInfo.cameraProfile, simCfgInfo.vehicleFidelity, ...
+    simCfgInfo.roadFriction, t, stateName(tlState), char(behLabel), spd);
 end
 
 function closeVideoSafe(vw)
