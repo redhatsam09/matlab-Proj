@@ -7,6 +7,7 @@ Closed-loop **MATLAB®**, **Simulink®**, **Stateflow®**, and **Unreal Engine®
 
 [![Watch the demo](https://img.youtube.com/vi/TMl-DX6LVxI/0.jpg)](https://www.youtube.com/watch?v=TMl-DX6LVxI)
 
+https://www.youtube.com/watch?v=TMl-DX6LVxI
 ---
 ## System Architecture
 
