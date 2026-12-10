@@ -85,19 +85,39 @@ runDemo('tree_occlusion_heavy')      % Heavy canopy occlusion & hysteresis persi
 runDemo('multi_orientation')         % Hanging horizontal/vertical + pole-mounted rigs
 runDemo('weather_rain', struct('cameraProfile', 'ar0233_automotive', 'vehicleFidelity', 'dynamic_bicycle'))
 runDemo('lead_vehicle_red', struct('saveVideo', true)) % Exports results/demo_lead_vehicle_red.avi
+runDemo('lead_vehicle_red', struct('viewMode', '3d', 'saveVideo', true, 'exportMp4', true, 'frameStride', 1))
+runDemo('lead_vehicle_red', struct('viewMode', '2d', 'saveVideo', true, 'exportMp4', true, 'frameStride', 1))
 ```
 
 | `runDemo` Option | Default | Description |
 | :--- | :--- | :--- |
 | `presetName` | `'lead_vehicle_red'` | Any of the 11 scenario presets (`baseline`, `lead_vehicle_red`, `tree_occlusion_partial`, `tree_occlusion_heavy`, `hanging_horizontal`, `hanging_vertical`, `pole_mounted`, `multi_orientation`, `weather_rain`, `weather_fog`, `weather_glare`) |
-| `frameStride` | `3` | Render every Nth `0.05 s` simulation step (`3` = `0.15 s`/frame) |
+| `viewMode` | `'dashboard'` | `'dashboard'` (3D + Dashcam + 2D Map + Telemetry), `'3d'` (full-frame 3D City Chase + HUD), or `'2d'` (full-frame Dashcam + 2D Map + Telemetry + Stateflow diagram) |
+| `frameStride` | `3` | Render every Nth `0.05 s` simulation step (`3` = `0.15 s`/frame; `1` = `20 fps`) |
 | `pauseSec` | `0.02` | Pause delay between rendered animation frames (seconds) |
 | `maxDuration` | `16.0` | Simulation duration in seconds |
-| `saveVideo` | `false` | Export Motion JPEG AVI to `results/demo_<preset>.avi` |
+| `saveVideo` | `false` | Export Motion JPEG AVI to `results/demo_<preset>.avi` (or `demo_<preset>_<viewMode>.avi` for `'2d'`/`'3d'`) |
+| `videoPath` | `''` *(auto)* | Optional custom `.avi` output path |
+| `exportMp4` | `false` | When `true` and `saveVideo` is `true`, transcode AVI to H.264 `.mp4` via `ffmpeg` (`res.mp4Path`) |
+| `visible` | `'on'` | Figure visibility (`'on'` or `'off'`) |
+| `closeOnFinish` | `false` | Close the demo figure automatically when finished |
+| `useCache` | `true` | Replay precomputed `results/benchmark_results.mat` instantaneously for `'default_fcw'` + `'kinematic'` (`false` runs live closed-loop with splash progress bar) |
 | `openSimulink` | `false` | Also open `models/tln_closed_loop_sf.slx` |
 | `cameraProfile` | `'default_fcw'` | Camera profile (`'default_fcw'`, `'ar0233_automotive'`, `'wide_fov_urban'`, `'long_range_tele'`) |
 | `vehicleFidelity` | `'kinematic'` | Vehicle dynamics model (`'kinematic'`, `'lagged_aero'`, `'dynamic_bicycle'`) |
 | `roadFriction` | `[]` *(auto)* | Tire-road friction `mu` override (`0.62` auto in `weather_rain` for non-kinematic models, else `0.90`) |
+
+### 1b. Complete Video & Figure Showcase (`runVideoShowcase.m`)
+Exports smooth `20 fps` (`frameStride = 1`) AVI + H.264 MP4 animations across `{'2d', '3d', 'dashboard'}` and generates `fig1`..`fig4` PNGs under `results/`:
+
+```matlab
+cd('/MATLAB Drive/tln_project');
+out = runVideoShowcase();
+out = runVideoShowcase(struct('presetName', 'weather_rain', 'visible', 'off'));
+```
+
+> **CLI `-batch` Licensing Note:** On MATLAB Online / CLI Linux hosts, pass `-licmode onlinelicensing` when invoking `/MATLAB/bin/matlab -batch` (with `DISPLAY=:1` for `getframe` video capture), e.g.:
+> `DISPLAY=:1 /MATLAB/bin/matlab -licmode onlinelicensing -batch "out = runVideoShowcase(struct('visible','off'));"`
 
 ### 2. Full Pipeline (Build Models + 11-Scenario Benchmark + Plots)
 ```matlab
@@ -226,7 +246,8 @@ Headless pure-plant verification metrics from [`results/advanced_comparison.json
 
 ## Project Structure
 
-- [`runDemo.m`](runDemo.m) — Interactive 16:9 3D City (with LiDAR rings/point cloud & weather visuals) + Dashcam + 2D Map + Telemetry live simulation & AVI exporter supporting `cameraProfile`, `vehicleFidelity`, and `roadFriction`.
+- [`runDemo.m`](runDemo.m) — Interactive/headless 16:9 `'dashboard'`, `'3d'`, and `'2d'` simulation & AVI/MP4 exporter supporting `cameraProfile`, `vehicleFidelity`, and `roadFriction`.
+- [`runVideoShowcase.m`](runVideoShowcase.m) — Showcase runner exporting 20 fps `'2d'`, `'3d'`, and `'dashboard'` AVI+MP4 videos and `fig1`..`fig4` PNGs.
 - [`runProject.m`](runProject.m) — Top-level pipeline: builds `.slx` models, runs all 11 benchmark presets, and generates `results/` metrics and PNG figures.
 - **Scene & Environment (`src/scene/`)**
   - [`createUSCityIntersectionScenario.m`](src/scene/createUSCityIntersectionScenario.m) — Builds `drivingScenario` + `sim3d_USCityBlock.jpg` map/spatial-reference configurations for all 11 presets, with `options.cameraProfile` support.

@@ -19,10 +19,24 @@ function res = runDemo(presetName, options)
 %     'weather_glare'
 %
 %   Options:
+%     viewMode        - 'dashboard' (default: 3D + Dashcam + Map + Telemetry),
+%                       '3d' (full-frame 3D City Chase + compact HUD), or
+%                       '2d' (full-frame 2D Dashcam + Map + Telemetry + Stateflow)
 %     frameStride     - Render every Nth 0.05s step (default 3 -> 0.15s/frame)
 %     pauseSec        - Delay between frames in seconds (default 0.02)
 %     maxDuration     - Simulation duration in seconds (default 16.0)
-%     saveVideo       - true to export results/demo_<preset>.avi (default false)
+%     saveVideo       - true to export AVI video (default false)
+%     videoPath       - Optional custom .avi output path (default:
+%                       results/demo_<preset>.avi for 'dashboard', or
+%                       results/demo_<preset>_<viewMode>.avi for '2d'/'3d')
+%     exportMp4       - true to transcode AVI to H.264 .mp4 via ffmpeg when
+%                       saveVideo is true (default false)
+%     visible         - 'on' (default) or 'off' for headless video capture
+%     closeOnFinish   - true to close figure after finishing (default false)
+%     useCache        - true (default) to replay precomputed
+%                       results/benchmark_results.mat when cameraProfile is
+%                       'default_fcw', vehicleFidelity is 'kinematic', and
+%                       roadFriction is auto; false forces live simulation
 %     openSimulink    - true to also open tln_closed_loop_sf.slx (default false)
 %     cameraProfile   - 'default_fcw' (default), 'ar0233_automotive',
 %                       'wide_fov_urban', or 'long_range_tele'
@@ -34,6 +48,7 @@ function res = runDemo(presetName, options)
 %     runDemo('weather_rain')
 %     runDemo('tree_occlusion_heavy')
 %     runDemo('weather_rain', struct('cameraProfile', 'ar0233_automotive', 'vehicleFidelity', 'dynamic_bicycle'))
+%     runDemo('lead_vehicle_red', struct('viewMode', '3d', 'saveVideo', true, 'exportMp4', true, 'frameStride', 1))
 
 if nargin < 1 || isempty(presetName)
     presetName = 'lead_vehicle_red';
@@ -46,36 +61,71 @@ projectRoot = fileparts(mfilename('fullpath'));
 cd(projectRoot);
 addpath(genpath(fullfile(projectRoot, 'src')), fullfile(projectRoot, 'models'));
 
-frameStride     = getOpt(options, 'frameStride', 3);
-pauseSec        = getOpt(options, 'pauseSec', 0.02);
-maxDuration     = getOpt(options, 'maxDuration', 16.0);
+viewMode        = lower(strtrim(char(string(getOpt(options, 'viewMode', 'dashboard')))));
+if ~ismember(viewMode, {'dashboard', '3d', '2d'})
+    error('runDemo:InvalidViewMode', ...
+        'Unsupported viewMode ''%s''. Expected ''dashboard'', ''3d'', or ''2d''.', viewMode);
+end
+frameStride     = max(1, round(double(getOpt(options, 'frameStride', 3))));
+pauseSec        = double(getOpt(options, 'pauseSec', 0.02));
+maxDuration     = double(getOpt(options, 'maxDuration', 16.0));
 saveVideo       = logical(getOpt(options, 'saveVideo', false));
+videoPathOpt    = strtrim(char(string(getOpt(options, 'videoPath', ''))));
+exportMp4       = logical(getOpt(options, 'exportMp4', false));
+visibleMode     = normalizeVisibleOpt(getOpt(options, 'visible', 'on'));
+closeOnFinish   = logical(getOpt(options, 'closeOnFinish', false));
+useCache        = logical(getOpt(options, 'useCache', true));
 openSimulink    = logical(getOpt(options, 'openSimulink', false));
 cameraProfile   = lower(strtrim(char(string(getOpt(options, 'cameraProfile', 'default_fcw')))));
 vehicleFidelity = lower(strtrim(char(string(getOpt(options, 'vehicleFidelity', 'kinematic')))));
 roadFrictionOpt = getOpt(options, 'roadFriction', []);
 
-% Open 16:9 widescreen figure immediately with loading status
-dashFig = figure('Color', [0.10 0.11 0.14], ...
-    'Name', sprintf('TLN 3D Hackathon Demo - %s', char(presetName)), ...
+% Open 16:9 widescreen figure immediately with live splash status
+dashFig = figure('Visible', visibleMode, 'Color', [0.10 0.11 0.14], ...
+    'Name', sprintf('TLN %s Demo - %s', upper(viewMode), char(presetName)), ...
     'Position', [30, 40, 1440, 810]);
-axInit = axes(dashFig, 'Visible', 'off');
-text(axInit, 0.5, 0.55, sprintf('Building 3D Simulation: %s', strrep(char(presetName), '_', ' ')), ...
-    'HorizontalAlignment', 'center', 'FontSize', 17, 'FontWeight', 'bold', 'Color', [0.95 0.96 0.98]);
-text(axInit, 0.5, 0.45, 'Running 3D Camera + LiDAR + Radar + Sensor Fusion + Stateflow (~20-40s)...', ...
-    'HorizontalAlignment', 'center', 'FontSize', 12, 'Color', [0.70 0.75 0.82]);
+axInit = axes(dashFig, 'Visible', 'off', 'XLim', [0 1], 'YLim', [0 1]);
+text(axInit, 0.5, 0.62, sprintf('Building %s Simulation: %s', upper(viewMode), strrep(char(presetName), '_', ' ')), ...
+    'HorizontalAlignment', 'center', 'FontSize', 17, 'FontWeight', 'bold', 'Color', [0.95 0.96 0.98], 'Interpreter', 'none');
+hProgTxt = text(axInit, 0.5, 0.49, 'Checking cached benchmark results...', ...
+    'HorizontalAlignment', 'center', 'FontSize', 12, 'Color', [0.74 0.80 0.88], 'Interpreter', 'none');
+rectangle(axInit, 'Position', [0.22, 0.37, 0.56, 0.045], 'Curvature', 0.25, ...
+    'FaceColor', [0.18 0.21 0.27], 'EdgeColor', [0.38 0.44 0.54], 'LineWidth', 1.2);
+hProgFill = rectangle(axInit, 'Position', [0.22, 0.37, 0.006, 0.045], 'Curvature', 0.25, ...
+    'FaceColor', [0.18 0.68 0.96], 'EdgeColor', 'none');
 drawnow;
 
-fprintf('=== Running TLN Demo Simulation (%s | cam=%s | plant=%s) ===\n', ...
-    char(presetName), cameraProfile, vehicleFidelity);
-simOpts = struct('verbose', true, 'saveFrames', false, 'maxDuration', maxDuration, ...
-    'cameraProfile', cameraProfile, 'vehicleFidelity', vehicleFidelity);
-if ~isempty(roadFrictionOpt)
-    simOpts.roadFriction = roadFrictionOpt;
+res = [];
+if useCache
+    res = tryLoadCachedResult(projectRoot, presetName, maxDuration, cameraProfile, vehicleFidelity, roadFrictionOpt);
 end
-res = runClosedLoopScenario(presetName, simOpts);
+
+if isempty(res)
+    fprintf('=== Running TLN Demo Simulation (%s | mode=%s | cam=%s | plant=%s) ===\n', ...
+        char(presetName), viewMode, cameraProfile, vehicleFidelity);
+    set(hProgTxt, 'String', 'Initializing closed-loop Camera + LiDAR + Radar + Stateflow...');
+    drawnow;
+    simOpts = struct('verbose', true, 'saveFrames', false, 'maxDuration', maxDuration, ...
+        'cameraProfile', cameraProfile, 'vehicleFidelity', vehicleFidelity, ...
+        'progressFcn', @(k, nSteps, elapsed) updateSplashProgress(dashFig, hProgTxt, hProgFill, k, nSteps, elapsed));
+    if ~isempty(roadFrictionOpt)
+        simOpts.roadFriction = roadFrictionOpt;
+    end
+    res = runClosedLoopScenario(presetName, simOpts);
+else
+    fprintf('=== Loaded Cached TLN Demo (%s | mode=%s | steps=%d | t=0..%.2fs) ===\n', ...
+        char(presetName), viewMode, res.numSteps, res.time(end));
+    set(hProgFill, 'Position', [0.22, 0.37, 0.56, 0.045]);
+    set(hProgTxt, 'String', sprintf('Loaded cached trajectory (%d steps). Rendering %s view...', res.numSteps, upper(viewMode)));
+    drawnow;
+end
+
 cfg = createUSCityIntersectionScenario(presetName, struct('simDuration', maxDuration, 'cameraProfile', cameraProfile));
-simCfgInfo = res.config;
+if isfield(res, 'config') && isstruct(res.config)
+    simCfgInfo = res.config;
+else
+    simCfgInfo = struct('cameraProfile', cameraProfile, 'vehicleFidelity', vehicleFidelity, 'roadFriction', 0.90);
+end
 
 if ~isvalid(dashFig)
     return;
@@ -90,39 +140,164 @@ if openSimulink && exist('tln_closed_loop_sf', 'file') == 4
     end
 end
 
-% Optional AVI video export for hackathon presentation
+% Optional AVI/MP4 video export
+vidPath = '';
+mp4Path = '';
 vidWriter = [];
 vidCleanup = []; %#ok<NASGU>
 if saveVideo
-    resultsDir = fullfile(projectRoot, 'results');
-    if ~isfolder(resultsDir), mkdir(resultsDir); end
-    vidPath = fullfile(resultsDir, sprintf('demo_%s.avi', char(presetName)));
+    if ~isempty(videoPathOpt)
+        vidPath = videoPathOpt;
+        vidDir = fileparts(vidPath);
+        if ~isempty(vidDir) && ~isfolder(vidDir)
+            mkdir(vidDir);
+        end
+    else
+        resultsDir = fullfile(projectRoot, 'results');
+        if ~isfolder(resultsDir), mkdir(resultsDir); end
+        if strcmp(viewMode, 'dashboard')
+            vidPath = fullfile(resultsDir, sprintf('demo_%s.avi', char(presetName)));
+        else
+            vidPath = fullfile(resultsDir, sprintf('demo_%s_%s.avi', char(presetName), viewMode));
+        end
+    end
     vidWriter = VideoWriter(vidPath, 'Motion JPEG AVI');
     vidWriter.FrameRate = max(6, round(1 / (cfg.dt * frameStride)));
     open(vidWriter);
     vidCleanup = onCleanup(@() closeVideoSafe(vidWriter));
-    fprintf('Recording demo video -> %s\n', vidPath);
+    fprintf('Recording %s demo video -> %s (%d fps)\n', viewMode, vidPath, vidWriter.FrameRate);
 end
 
-% 3x5 layout: Left 3x3 = Rich 3D City World | Right 3x2 = Dashcam, 2D Map, Telemetry
-tl = tiledlayout(dashFig, 3, 5, 'TileSpacing', 'compact', 'Padding', 'compact');
-sgTitleHandle = title(tl, buildBannerTitle(presetName, 0, res.light.trueState(1), ...
+% =========================================================================
+% Isolated UIPanel Layout (prevents 3D perspective bleed into 2D/title panels)
+% =========================================================================
+hdrPanel = uipanel('Parent', dashFig, 'Units', 'normalized', ...
+    'Position', [0.0, 0.935, 1.0, 0.065], 'BorderType', 'none', ...
+    'BackgroundColor', [0.07 0.08 0.11]);
+axHdr = axes('Parent', hdrPanel, 'Units', 'normalized', 'Position', [0 0 1 1], ...
+    'Visible', 'off', 'XLim', [0 1], 'YLim', [0 1]);
+sgTitleHandle = text(axHdr, 0.5, 0.5, buildBannerTitle(presetName, 0, res.light.trueState(1), ...
     res.control.behaviorLabel{1}, res.ego.speed(1), simCfgInfo), ...
-    'FontSize', 12, 'FontWeight', 'bold', 'Color', [0.96 0.97 0.99]);
+    'HorizontalAlignment', 'center', 'VerticalAlignment', 'middle', ...
+    'FontSize', 11.5, 'FontWeight', 'bold', 'Color', [0.96 0.97 0.99], 'Interpreter', 'none');
 
-% =========================================================================
-% PANEL 1 (Left 3x3): Rich 3D US City Block Chase World
-% =========================================================================
-ax3D = nexttile(tl, 1, [3, 3]);
 lights = cfg.lights;
 primaryIdx = findPrimaryLight(lights);
 lights = setLightsAtState(lights, res.light.trueState(1));
-scene3D = build3DCityWorld(ax3D, cfg, lights, primaryIdx, simCfgInfo);
+
+scene3D = [];
+camPanel = [];
+mapPanel = [];
+telPanel = [];
+sfPanel = [];
+
+switch viewMode
+    case 'dashboard'
+        panel3D = uipanel('Parent', dashFig, 'Units', 'normalized', ...
+            'Position', [0.004, 0.005, 0.588, 0.925], 'BorderType', 'none', ...
+            'BackgroundColor', [0.10 0.11 0.14]);
+        ax3D = axes('Parent', panel3D, 'Units', 'normalized', ...
+            'Position', [0.006, 0.006, 0.988, 0.988], ...
+            'Clipping', 'on', 'ClippingStyle', 'rectangle');
+        scene3D = build3DCityWorld(ax3D, panel3D, cfg, lights, primaryIdx, simCfgInfo);
+
+        panel2D = uipanel('Parent', dashFig, 'Units', 'normalized', ...
+            'Position', [0.596, 0.005, 0.400, 0.925], 'BorderType', 'none', ...
+            'BackgroundColor', [0.10 0.11 0.14]);
+        tl2D = tiledlayout(panel2D, 3, 1, 'TileSpacing', 'compact', 'Padding', 'compact');
+        camPanel = initDashcamPanel(nexttile(tl2D, 1), cfg, res, lights);
+        mapPanel = initTopDownMapPanel(nexttile(tl2D, 2), cfg, res, lights, primaryIdx);
+        telPanel = initTelemetryPanel(nexttile(tl2D, 3), res);
+
+    case '3d'
+        panel3D = uipanel('Parent', dashFig, 'Units', 'normalized', ...
+            'Position', [0.004, 0.005, 0.992, 0.925], 'BorderType', 'none', ...
+            'BackgroundColor', [0.10 0.11 0.14]);
+        ax3D = axes('Parent', panel3D, 'Units', 'normalized', ...
+            'Position', [0.006, 0.006, 0.988, 0.988], ...
+            'Clipping', 'on', 'ClippingStyle', 'rectangle');
+        scene3D = build3DCityWorld(ax3D, panel3D, cfg, lights, primaryIdx, simCfgInfo);
+
+    case '2d'
+        panel2D = uipanel('Parent', dashFig, 'Units', 'normalized', ...
+            'Position', [0.004, 0.005, 0.992, 0.925], 'BorderType', 'none', ...
+            'BackgroundColor', [0.10 0.11 0.14]);
+        tl2D = tiledlayout(panel2D, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+        camPanel = initDashcamPanel(nexttile(tl2D, 1), cfg, res, lights);
+        mapPanel = initTopDownMapPanel(nexttile(tl2D, 2), cfg, res, lights, primaryIdx);
+        telPanel = initTelemetryPanel(nexttile(tl2D, 3), res);
+        sfPanel  = initStateflowPanel(nexttile(tl2D, 4), res, simCfgInfo);
+end
 
 % =========================================================================
-% PANEL 2 (Top-Right): 3D Synthetic Dashcam + Perception Overlay
+% Animation Loop
 % =========================================================================
-axCam = nexttile(tl, 4, [1, 2]);
+stepList = unique([1:frameStride:res.numSteps, res.numSteps]);
+for idx = 1:numel(stepList)
+    if ~isvalid(dashFig)
+        break;
+    end
+    k = stepList(idx);
+
+    lights = setLightsAtState(lights, res.light.trueState(k));
+    egoPoseK = buildEgoPoseAtStep(res, k);
+    leadK = buildLeadAtStep(res, k);
+
+    if ~isempty(scene3D)
+        update3DCityWorld(scene3D, egoPoseK, leadK, lights, primaryIdx, res.light.predState(k), ...
+            res.light.fusedDist(k), res.lead.fusedDist(k), idx, res.control.behaviorLabel{k});
+    end
+    if ~isempty(camPanel)
+        updateDashcamPanel(camPanel, res, k, egoPoseK, leadK, lights, cfg);
+    end
+    if ~isempty(mapPanel)
+        updateTopDownMapPanel(mapPanel, res, k);
+    end
+    if ~isempty(telPanel)
+        updateTelemetryPanel(telPanel, res, k);
+    end
+    if ~isempty(sfPanel)
+        updateStateflowPanel(sfPanel, res, k);
+    end
+
+    set(sgTitleHandle, 'String', buildBannerTitle(presetName, res.time(k), ...
+        res.light.trueState(k), res.control.behaviorLabel{k}, res.ego.speed(k), simCfgInfo));
+
+    if ~isempty(vidWriter)
+        drawnow;
+        writeVideo(vidWriter, getframe(dashFig));
+    else
+        drawnow limitrate;
+    end
+    if pauseSec > 0
+        pause(pauseSec);
+    end
+end
+
+if ~isempty(vidWriter)
+    closeVideoSafe(vidWriter);
+    clear vidCleanup;
+    if exportMp4 && isfile(vidPath)
+        mp4Path = transcodeAviToMp4(vidPath);
+    end
+end
+
+res.videoPath = vidPath;
+res.mp4Path = mp4Path;
+
+if closeOnFinish && isvalid(dashFig)
+    close(dashFig);
+end
+
+fprintf('=== Demo Complete | Accuracy: %.1f%% | Collisions: %d | Red Violations: %d ===\n', ...
+    res.metrics.classificationAccuracyPct, res.metrics.collisionCount, res.metrics.redLightViolations);
+end
+
+%% ========================================================================
+%  2D DASHBOARD PANELS (DASHCAM, TOP-DOWN MAP, TELEMETRY, STATEFLOW)
+% ========================================================================
+
+function cp = initDashcamPanel(axCam, cfg, res, lights)
 camCfg = struct('cameraSensor', cfg.cameraSensor, 'usCityMap', cfg.usCityMap, ...
     'renderFisheye', false, 'drawBuildings', true);
 if isfield(cfg, 'cameraProfile') && isstruct(cfg.cameraProfile)
@@ -133,21 +308,47 @@ initLead = buildLeadAtStep(res, 1);
 [initImg, ~, ~] = SyntheticCameraRenderer.renderCameraFrame( ...
     initPose, lights, initLead, cfg.trees, cfg.weather, camCfg);
 
+imgH = size(initImg, 1);
 hCamImg = imshow(initImg, 'Parent', axCam);
 hold(axCam, 'on');
 hBbox = rectangle(axCam, 'Position', [1 1 1 1], 'EdgeColor', 'g', 'LineWidth', 2.2, 'Visible', 'off');
 hCamBadge = text(axCam, 12, 24, '', 'Color', 'w', 'FontSize', 9, 'FontWeight', 'bold', ...
-    'BackgroundColor', [0.1 0.1 0.1], 'Margin', 3);
-hCamHud = text(axCam, 12, 456, '', 'Color', 'w', 'FontSize', 8.5, 'FontWeight', 'bold', ...
-    'BackgroundColor', [0.05 0.05 0.08], 'Margin', 3);
+    'BackgroundColor', [0.1 0.1 0.1], 'Margin', 3, 'Interpreter', 'none');
+hCamHud = text(axCam, 12, max(24, imgH - 22), '', 'Color', 'w', 'FontSize', 8.5, 'FontWeight', 'bold', ...
+    'BackgroundColor', [0.05 0.05 0.08], 'Margin', 3, 'Interpreter', 'none');
 title(axCam, 'Ego Dashcam Perception (CV + Temporal Hysteresis)', ...
     'FontSize', 10, 'FontWeight', 'bold', 'Color', [0.92 0.94 0.97]);
+cleanAxesUI(axCam);
 hold(axCam, 'off');
 
-% =========================================================================
-% PANEL 3 (Middle-Right): 2D US City Block Top-Down Map
-% =========================================================================
-axMap = nexttile(tl, 9, [1, 2]);
+cp = struct('camCfg', camCfg, 'hCamImg', hCamImg, 'hBbox', hBbox, ...
+    'hCamBadge', hCamBadge, 'hCamHud', hCamHud);
+end
+
+function updateDashcamPanel(cp, res, k, egoPoseK, leadK, lights, cfg)
+[imgK, ~, ~] = SyntheticCameraRenderer.renderCameraFrame( ...
+    egoPoseK, lights, leadK, cfg.trees, cfg.weather, cp.camCfg);
+set(cp.hCamImg, 'CData', imgK);
+bb = res.light.bbox(k, :);
+predSt = res.light.predState(k);
+if all(isfinite(bb)) && bb(3) > 1 && bb(4) > 1
+    set(cp.hBbox, 'Position', bb, 'EdgeColor', stateColor(predSt), 'Visible', 'on');
+else
+    set(cp.hBbox, 'Visible', 'off');
+end
+set(cp.hCamBadge, 'String', sprintf('PRED: %s (%.2f) | TRUE: %s', ...
+    stateName(predSt), res.light.confidence(k), stateName(res.light.trueState(k))), ...
+    'BackgroundColor', 0.65 * stateColor(predSt));
+if res.lead.trueDetected(k)
+    leadStr = sprintf(' | Lead: %.1fm', res.lead.fusedDist(k));
+else
+    leadStr = '';
+end
+set(cp.hCamHud, 'String', sprintf('t=%.2fs | v=%.1fm/s | %s | Light: %.1fm%s', ...
+    res.time(k), res.ego.speed(k), res.control.behaviorLabel{k}, res.light.fusedDist(k), leadStr));
+end
+
+function mp = initTopDownMapPanel(axMap, cfg, res, lights, primaryIdx)
 hold(axMap, 'on');
 if isfile(cfg.usCityMap.imagePath)
     mapImg = imread(cfg.usCityMap.imagePath);
@@ -174,12 +375,24 @@ grid(axMap, 'on');
 axMap.GridAlpha = 0.25;
 set(axMap, 'XColor', [0.82 0.85 0.90], 'YColor', [0.82 0.85 0.90]);
 title(axMap, 'US City Block Top-Down Map', 'FontSize', 10, 'FontWeight', 'bold', 'Color', [0.92 0.94 0.97]);
+cleanAxesUI(axMap);
 hold(axMap, 'off');
 
-% =========================================================================
-% PANEL 4 (Bottom-Right): Live Speed & Sensor-Fusion Distances
-% =========================================================================
-axTel = nexttile(tl, 14, [1, 2]);
+mp = struct('hMapTL', hMapTL, 'hMapTrail', hMapTrail, 'hMapEgo', hMapEgo, 'hMapLead', hMapLead);
+end
+
+function updateTopDownMapPanel(mp, res, k)
+set(mp.hMapTL, 'MarkerFaceColor', stateColor(res.light.trueState(k)));
+set(mp.hMapTrail, 'XData', res.ego.x(1:k), 'YData', res.ego.y(1:k));
+set(mp.hMapEgo, 'XData', res.ego.x(k), 'YData', res.ego.y(k));
+if res.lead.trueDetected(k)
+    set(mp.hMapLead, 'XData', res.lead.truePose(k, 1), 'YData', res.lead.truePose(k, 2));
+else
+    set(mp.hMapLead, 'XData', nan, 'YData', nan);
+end
+end
+
+function tp = initTelemetryPanel(axTel, res)
 set(axTel, 'Color', [0.14 0.16 0.20], 'XColor', [0.82 0.85 0.90], 'YColor', [0.82 0.85 0.90]);
 hold(axTel, 'on');
 grid(axTel, 'on');
@@ -205,95 +418,147 @@ xlabel(axTel, 'Time [s]', 'Color', [0.82 0.85 0.90]);
 title(axTel, 'Closed-Loop Speed & Sensor Fusion Telemetry', 'FontSize', 10, 'FontWeight', 'bold', 'Color', [0.92 0.94 0.97]);
 lgd = legend(axTel, 'Location', 'northeast', 'FontSize', 7.5);
 set(lgd, 'Color', [0.12 0.14 0.18], 'TextColor', [0.92 0.94 0.97], 'EdgeColor', [0.35 0.38 0.44]);
+cleanAxesUI(axTel);
 hold(axTel, 'off');
 
-% =========================================================================
-% Animation Loop
-% =========================================================================
-stepList = unique([1:frameStride:res.numSteps, res.numSteps]);
-for idx = 1:numel(stepList)
-    if ~isvalid(dashFig)
-        break;
-    end
-    k = stepList(idx);
+tp = struct('hSpdActual', hSpdActual, 'hSpdTarget', hSpdTarget, ...
+    'hDistFused', hDistFused, 'hDistStop', hDistStop, 'hDistLead', hDistLead);
+end
 
-    % 1. Update 3D City World (cars, brake lights, traffic light bulbs, LiDAR, weather, chase cam)
-    lights = setLightsAtState(lights, res.light.trueState(k));
-    egoPoseK = buildEgoPoseAtStep(res, k);
-    leadK = buildLeadAtStep(res, k);
-    update3DCityWorld(scene3D, egoPoseK, leadK, lights, primaryIdx, res.light.predState(k), ...
-        res.light.fusedDist(k), res.lead.fusedDist(k), idx);
+function updateTelemetryPanel(tp, res, k)
+set(tp.hSpdActual, 'XData', res.time(1:k), 'YData', res.ego.speed(1:k));
+set(tp.hSpdTarget, 'XData', res.time(1:k), 'YData', res.control.targetSpeed(1:k));
+set(tp.hDistFused, 'XData', res.time(1:k), 'YData', clampPlot(res.light.fusedDist(1:k)));
+set(tp.hDistStop,  'XData', res.time(1:k), 'YData', clampPlot(res.light.trueStopLineDist(1:k)));
+set(tp.hDistLead,  'XData', res.time(1:k), 'YData', clampPlot(res.lead.fusedDist(1:k)));
+end
 
-    % 2. Update 3D Dashcam Perception Panel
-    [imgK, ~, ~] = SyntheticCameraRenderer.renderCameraFrame( ...
-        egoPoseK, lights, leadK, cfg.trees, cfg.weather, camCfg);
-    set(hCamImg, 'CData', imgK);
-    bb = res.light.bbox(k, :);
-    predSt = res.light.predState(k);
-    if all(isfinite(bb)) && bb(3) > 1 && bb(4) > 1
-        set(hBbox, 'Position', bb, 'EdgeColor', stateColor(predSt), 'Visible', 'on');
+function sfp = initStateflowPanel(axSF, res, simCfgInfo)
+set(axSF, 'Color', [0.13 0.15 0.19], 'XColor', [0.13 0.15 0.19], 'YColor', [0.13 0.15 0.19], ...
+    'XTick', [], 'YTick', [], 'Box', 'on');
+xlim(axSF, [0, 10]);
+ylim(axSF, [0, 10]);
+hold(axSF, 'on');
+
+% Section headers
+text(axSF, 0.4, 9.2, 'TrafficLightController', 'Color', [0.78 0.85 0.95], 'FontSize', 9.5, 'FontWeight', 'bold');
+text(axSF, 0.4, 6.6, 'EgoNegotiationPlanner (Stateflow)', 'Color', [0.78 0.85 0.95], 'FontSize', 9.5, 'FontWeight', 'bold');
+
+% 3 TrafficLightController states: [Green(1), Yellow(2), Red(3)]
+tlLabels = {'GREEN', 'YELLOW', 'RED'};
+tlX = [1.3, 4.3, 7.3];
+tlBoxes = gobjects(3, 1);
+tlTexts = gobjects(3, 1);
+for i = 1:3
+    tlBoxes(i) = rectangle(axSF, 'Position', [tlX(i)-0.95, 7.45, 1.9, 1.15], ...
+        'Curvature', 0.25, 'FaceColor', [0.18 0.20 0.25], 'EdgeColor', [0.42 0.46 0.54], 'LineWidth', 1.4);
+    tlTexts(i) = text(axSF, tlX(i), 8.02, tlLabels{i}, 'HorizontalAlignment', 'center', ...
+        'Color', [0.85 0.88 0.92], 'FontSize', 9, 'FontWeight', 'bold');
+end
+plot(axSF, [2.25, 3.32], [8.02, 8.02], '-', 'Color', [0.55 0.62 0.72], 'LineWidth', 1.4);
+plot(axSF, 3.26, 8.02, '>', 'Color', [0.55 0.62 0.72], 'MarkerFaceColor', [0.55 0.62 0.72], 'MarkerSize', 5);
+plot(axSF, [5.25, 6.32], [8.02, 8.02], '-', 'Color', [0.55 0.62 0.72], 'LineWidth', 1.4);
+plot(axSF, 6.26, 8.02, '>', 'Color', [0.55 0.62 0.72], 'MarkerFaceColor', [0.55 0.62 0.72], 'MarkerSize', 5);
+
+% 5 EgoNegotiationPlanner states: [Cruise(1), FollowLead(2), ApproachStop(3), StoppedAtLight(4), ProceedGreen(5)]
+sfLabels = {'Cruise', 'FollowLead', 'ApproachStop', 'StoppedAtLight', 'ProceedGreen'};
+sfPos = [ ...
+    0.45, 4.4, 2.4, 1.35; ...
+    3.80, 4.4, 2.4, 1.35; ...
+    7.15, 4.4, 2.4, 1.35; ...
+    5.45, 2.15, 2.75, 1.35; ...
+    1.75, 2.15, 2.75, 1.35 ...
+];
+sfBoxes = gobjects(5, 1);
+sfTexts = gobjects(5, 1);
+for i = 1:5
+    p = sfPos(i, :);
+    sfBoxes(i) = rectangle(axSF, 'Position', p, 'Curvature', 0.22, ...
+        'FaceColor', [0.18 0.20 0.25], 'EdgeColor', [0.42 0.46 0.54], 'LineWidth', 1.4);
+    sfTexts(i) = text(axSF, p(1) + 0.5*p(3), p(2) + 0.5*p(4), sfLabels{i}, ...
+        'HorizontalAlignment', 'center', 'Color', [0.85 0.88 0.92], ...
+        'FontSize', 8.5, 'FontWeight', 'bold', 'Interpreter', 'none');
+end
+
+% Transition guide lines between EgoNegotiationPlanner nodes
+plot(axSF, [2.85, 3.80], [5.08, 5.08], '-', 'Color', [0.45 0.52 0.62], 'LineWidth', 1.2);
+plot(axSF, [6.20, 7.15], [5.08, 5.08], '-', 'Color', [0.45 0.52 0.62], 'LineWidth', 1.2);
+plot(axSF, [8.35, 7.20], [4.40, 3.50], '-', 'Color', [0.45 0.52 0.62], 'LineWidth', 1.2);
+plot(axSF, [5.45, 4.50], [2.82, 2.82], '-', 'Color', [0.45 0.52 0.62], 'LineWidth', 1.2);
+plot(axSF, [2.40, 1.65], [3.50, 4.40], '-', 'Color', [0.45 0.52 0.62], 'LineWidth', 1.2);
+
+hReadout = text(axSF, 0.4, 0.95, '', 'Color', [0.92 0.95 0.99], 'FontSize', 8.5, ...
+    'FontWeight', 'bold', 'BackgroundColor', [0.09 0.11 0.15], 'Margin', 5, 'Interpreter', 'none');
+
+title(axSF, sprintf('Stateflow Negotiation Logic (%s | %s)', simCfgInfo.cameraProfile, simCfgInfo.vehicleFidelity), ...
+    'FontSize', 10, 'FontWeight', 'bold', 'Color', [0.92 0.94 0.97], 'Interpreter', 'none');
+cleanAxesUI(axSF);
+hold(axSF, 'off');
+
+sfp = struct('tlBoxes', tlBoxes, 'tlTexts', tlTexts, 'sfBoxes', sfBoxes, ...
+    'sfTexts', sfTexts, 'hReadout', hReadout);
+updateStateflowPanel(sfp, res, 1);
+end
+
+function updateStateflowPanel(sfp, res, k)
+tlSt = int32(res.light.trueState(k));
+for i = 1:3
+    if i == tlSt
+        c = stateColor(i);
+        set(sfp.tlBoxes(i), 'FaceColor', 0.55 * c, 'EdgeColor', c, 'LineWidth', 2.4);
+        set(sfp.tlTexts(i), 'Color', [1 1 1]);
     else
-        set(hBbox, 'Visible', 'off');
-    end
-    set(hCamBadge, 'String', sprintf('PRED: %s (%.2f) | TRUE: %s', ...
-        stateName(predSt), res.light.confidence(k), stateName(res.light.trueState(k))), ...
-        'BackgroundColor', 0.65 * stateColor(predSt));
-    if res.lead.trueDetected(k)
-        leadStr = sprintf(' | Lead: %.1fm', res.lead.fusedDist(k));
-    else
-        leadStr = '';
-    end
-    set(hCamHud, 'String', sprintf('t=%.2fs | v=%.1fm/s | %s | Light: %.1fm%s', ...
-        res.time(k), res.ego.speed(k), res.control.behaviorLabel{k}, res.light.fusedDist(k), leadStr));
-
-    % 3. Update 2D Top-Down Map
-    set(hMapTL, 'MarkerFaceColor', stateColor(res.light.trueState(k)));
-    set(hMapTrail, 'XData', res.ego.x(1:k), 'YData', res.ego.y(1:k));
-    set(hMapEgo, 'XData', res.ego.x(k), 'YData', res.ego.y(k));
-    if res.lead.trueDetected(k)
-        set(hMapLead, 'XData', res.lead.truePose(k, 1), 'YData', res.lead.truePose(k, 2));
-    else
-        set(hMapLead, 'XData', nan, 'YData', nan);
-    end
-
-    % 4. Update Telemetry
-    set(hSpdActual, 'XData', res.time(1:k), 'YData', res.ego.speed(1:k));
-    set(hSpdTarget, 'XData', res.time(1:k), 'YData', res.control.targetSpeed(1:k));
-    set(hDistFused, 'XData', res.time(1:k), 'YData', clampPlot(res.light.fusedDist(1:k)));
-    set(hDistStop,  'XData', res.time(1:k), 'YData', clampPlot(res.light.trueStopLineDist(1:k)));
-    set(hDistLead,  'XData', res.time(1:k), 'YData', clampPlot(res.lead.fusedDist(1:k)));
-
-    % 5. Update Banner
-    set(sgTitleHandle, 'String', buildBannerTitle(presetName, res.time(k), ...
-        res.light.trueState(k), res.control.behaviorLabel{k}, res.ego.speed(k), simCfgInfo));
-
-    drawnow limitrate;
-    if ~isempty(vidWriter)
-        writeVideo(vidWriter, getframe(dashFig));
-    end
-    if pauseSec > 0
-        pause(pauseSec);
+        set(sfp.tlBoxes(i), 'FaceColor', [0.18 0.20 0.25], 'EdgeColor', [0.42 0.46 0.54], 'LineWidth', 1.2);
+        set(sfp.tlTexts(i), 'Color', [0.65 0.70 0.76]);
     end
 end
 
-fprintf('=== Demo Complete | Accuracy: %.1f%% | Collisions: %d | Red Violations: %d ===\n', ...
-    res.metrics.classificationAccuracyPct, res.metrics.collisionCount, res.metrics.redLightViolations);
+behIdx = int32(res.control.behaviorState(k));
+behCols = [ ...
+    0.15 0.62 0.95; ... % 1 Cruise
+    0.95 0.62 0.12; ... % 2 FollowLead
+    0.92 0.30 0.20; ... % 3 ApproachStop
+    0.90 0.15 0.18; ... % 4 StoppedAtLight
+    0.15 0.82 0.42  ... % 5 ProceedGreen
+];
+for i = 1:5
+    if i == behIdx
+        c = behCols(i, :);
+        set(sfp.sfBoxes(i), 'FaceColor', 0.48 * c, 'EdgeColor', c, 'LineWidth', 2.5);
+        set(sfp.sfTexts(i), 'Color', [1 1 1]);
+    else
+        set(sfp.sfBoxes(i), 'FaceColor', [0.18 0.20 0.25], 'EdgeColor', [0.42 0.46 0.54], 'LineWidth', 1.2);
+        set(sfp.sfTexts(i), 'Color', [0.65 0.70 0.76]);
+    end
+end
+
+leadGapStr = 'none';
+if res.lead.trueDetected(k) && isfinite(res.lead.fusedDist(k))
+    leadGapStr = sprintf('%.1fm', res.lead.fusedDist(k));
+end
+set(sfp.hReadout, 'String', { ...
+    sprintf('Active: %s  |  Pred Signal: %s (%.2f)  |  True Signal: %s', ...
+        res.control.behaviorLabel{k}, stateName(res.light.predState(k)), res.light.confidence(k), stateName(tlSt)), ...
+    sprintf('v = %.1f -> %.1f m/s  |  a_cmd = %.2f m/s^2  |  StopLine = %.1fm  |  Lead = %s', ...
+        res.ego.speed(k), res.control.targetSpeed(k), res.control.accelCmd(k), res.light.trueStopLineDist(k), leadGapStr)});
 end
 
 %% ========================================================================
 %  3D US CITY BLOCK SCENE BUILDER & UPDATER
 % ========================================================================
 
-function s3 = build3DCityWorld(ax, cfg, lights, primaryIdx, simCfgInfo)
-if nargin < 5 || ~isstruct(simCfgInfo)
+function s3 = build3DCityWorld(ax, parentPanel, cfg, lights, primaryIdx, simCfgInfo)
+if nargin < 6 || ~isstruct(simCfgInfo)
     simCfgInfo = struct('cameraProfile', 'default_fcw', 'vehicleFidelity', 'kinematic', 'roadFriction', 0.90);
 end
 hold(ax, 'on');
 axis(ax, 'equal');
 axis(ax, 'vis3d');
 set(ax, 'Projection', 'perspective', 'Box', 'off', ...
-    'XColor', [0.78 0.82 0.88], 'YColor', [0.78 0.82 0.88], 'ZColor', [0.78 0.82 0.88]);
+    'XTick', [], 'YTick', [], 'ZTick', [], ...
+    'XColor', 'none', 'YColor', 'none', 'ZColor', 'none');
 camva(ax, 42);
+cleanAxesUI(ax);
 
 % Sky tint matching weather preset
 w = cfg.weather;
@@ -307,6 +572,10 @@ else
     skyCol = [0.64 0.79 0.93];
 end
 set(ax, 'Color', skyCol);
+
+% Extended asphalt/ground apron so chase camera never sees bottom edge gap
+patch(ax, [-165 110 110 -165], [-75 -75 75 75], [-0.06 -0.06 -0.06 -0.06], [0.24 0.26 0.29], 'EdgeColor', 'none');
+patch(ax, [-165 110 110 -165], [-6.2 -6.2 6.2 6.2], [-0.04 -0.04 -0.04 -0.04], [0.30 0.32 0.35], 'EdgeColor', 'none');
 
 % Ground plane textured with sim3d_USCityBlock.jpg
 if isfile(cfg.usCityMap.imagePath)
@@ -383,11 +652,9 @@ lidarVis = buildLidarVisuals(ax, bldgs, cfg.trees, lights);
 % Subtle 3D Weather Particles / Rain Streaks / Haze / Sun Glare
 weatherVis = buildWeatherVisuals(ax, w);
 
-% 3D Sensor Fusion Perception Rays + Floating HUD
+% 3D Sensor Fusion Perception Rays
 hLightRay = plot3(ax, [nan nan], [nan nan], [nan nan], '-', 'Color', [1 0.2 0.2], 'LineWidth', 2.4);
 hLeadRay  = plot3(ax, [nan nan], [nan nan], [nan nan], '--', 'Color', [0.1 0.95 0.95], 'LineWidth', 2.0);
-hHud3D    = text(ax, -90, 0, 10, '', 'Color', 'w', 'FontSize', 9.5, 'FontWeight', 'bold', ...
-    'BackgroundColor', [0.06 0.08 0.12], 'Margin', 4);
 
 % Scene Lighting
 light(ax, 'Position', [-40, -60, 80], 'Style', 'infinite', 'Color', [1.0 0.98 0.94]);
@@ -395,15 +662,23 @@ light(ax, 'Position', [40, 60, 50], 'Style', 'infinite', 'Color', [0.45 0.50 0.5
 lighting(ax, 'gouraud');
 material(ax, 'dull');
 
-xlim(ax, [-115, 65]);
-ylim(ax, [-48, 48]);
-zlim(ax, [0, 28]);
-xlabel(ax, 'World X [m]');
-ylabel(ax, 'World Y [m]');
-zlabel(ax, 'Z [m]');
-title(ax, '3D US City Block Closed-Loop Simulation (Buildings, Trees, Lights, LiDAR & Weather)', ...
-    'FontSize', 11, 'FontWeight', 'bold', 'Color', [0.94 0.96 0.99]);
+xlim(ax, [-160, 105]);
+ylim(ax, [-65, 65]);
+zlim(ax, [-0.5, 30]);
 hold(ax, 'off');
+
+% Screen-space overlay title & HUD inside panel3D so trees/vehicles never occlude them
+axHud = axes('Parent', parentPanel, 'Units', 'normalized', 'Position', [0, 0, 1, 1], ...
+    'Color', 'none', 'Visible', 'off', 'HitTest', 'off', 'PickableParts', 'none', ...
+    'XLim', [0 1], 'YLim', [0 1]);
+cleanAxesUI(axHud);
+text(axHud, 0.50, 0.985, '3D US City Block Closed-Loop Simulation (Buildings, Trees, Lights, LiDAR & Weather)', ...
+    'VerticalAlignment', 'top', 'HorizontalAlignment', 'center', ...
+    'Color', [0.95 0.97 0.99], 'FontSize', 10, 'FontWeight', 'bold', ...
+    'BackgroundColor', [0.06 0.08 0.12], 'Margin', 4, 'Interpreter', 'none');
+hHud3D = text(axHud, 0.018, 0.022, '', 'VerticalAlignment', 'bottom', 'HorizontalAlignment', 'left', ...
+    'Color', 'w', 'FontSize', 9.5, 'FontWeight', 'bold', 'BackgroundColor', [0.06 0.08 0.12], ...
+    'Margin', 5, 'Interpreter', 'none');
 
 s3 = struct('ax', ax, 'tlHandles', {tlHandles}, 'egoCar', egoCar, 'leadCar', leadCar, ...
     'lidarVis', lidarVis, 'weatherVis', weatherVis, 'weather', w, ...
@@ -411,9 +686,12 @@ s3 = struct('ax', ax, 'tlHandles', {tlHandles}, 'egoCar', egoCar, 'leadCar', lea
     'hLightRay', hLightRay, 'hLeadRay', hLeadRay, 'hHud3D', hHud3D);
 end
 
-function update3DCityWorld(s3, egoPose, leadVehicles, lights, primaryIdx, predLightState, fusedLightDist, fusedLeadDist, stepIdx)
+function update3DCityWorld(s3, egoPose, leadVehicles, lights, primaryIdx, predLightState, fusedLightDist, fusedLeadDist, stepIdx, behLabel)
 if nargin < 9 || isempty(stepIdx)
     stepIdx = 1;
+end
+if nargin < 10 || isempty(behLabel)
+    behLabel = '';
 end
 
 % Update Ego car transform & brake lights
@@ -469,14 +747,22 @@ else
     set(s3.hLeadRay, 'Visible', 'off');
 end
 
-% Floating HUD label above ego vehicle (includes active weather, camera profile, and dynamics fidelity)
-hudLine1 = sprintf('EGO %.1f m/s | Light %.1fm', egoPose.speed, fusedLightDist);
+% Screen-space HUD label (bottom-left of 3D panel, never occluded by trees/vehicles)
+leadTxt = '';
+if hasLead && isfinite(fusedLeadDist) && fusedLeadDist < 100
+    leadTxt = sprintf(' | Lead %.1fm', fusedLeadDist);
+end
+behTxt = '';
+if ~isempty(behLabel)
+    behTxt = sprintf(' | %s', char(behLabel));
+end
+hudLine1 = sprintf('EGO %.1f m/s | Light %.1fm%s%s', egoPose.speed, fusedLightDist, leadTxt, behTxt);
 if ~isempty(s3.weatherVis.tag)
     hudLine1 = [hudLine1, ' | ', s3.weatherVis.tag];
 end
 hudLine2 = sprintf('Cam: %s | Plant: %s (mu=%.2f)', ...
     s3.simCfgInfo.cameraProfile, s3.simCfgInfo.vehicleFidelity, s3.simCfgInfo.roadFriction);
-set(s3.hHud3D, 'Position', [egoPose.x, egoPose.y, 4.4], 'String', {hudLine1, hudLine2});
+set(s3.hHud3D, 'String', {hudLine1, hudLine2});
 
 % Smooth 3D Chase Camera behind ego vehicle
 camPos = [egoPose.x - 16.5*cYaw - 2.2*sYaw, egoPose.y - 16.5*sYaw + 2.2*cYaw, 5.8];
@@ -914,6 +1200,148 @@ end
 str = sprintf('TLN 3D Demo [%s | Cam: %s | Plant: %s (mu=%.2f)]  |  t = %.2fs  |  Signal: %s  |  Stateflow: %s  |  Speed: %.1f m/s', ...
     strrep(char(presetName), '_', ' '), simCfgInfo.cameraProfile, simCfgInfo.vehicleFidelity, ...
     simCfgInfo.roadFriction, t, stateName(tlState), char(behLabel), spd);
+end
+
+function updateSplashProgress(dashFig, hProgTxt, hProgFill, k, nSteps, elapsed)
+if ~isvalid(dashFig) || ~isvalid(hProgTxt) || ~isvalid(hProgFill)
+    return;
+end
+frac = max(0.01, min(1.0, double(k) / max(1.0, double(nSteps))));
+pct = 100.0 * frac;
+etaStr = '';
+if k >= 5 && k < nSteps && elapsed > 0.2
+    etaSec = elapsed * (nSteps - k) / k;
+    etaStr = sprintf(' | ETA: ~%.0fs', etaSec);
+end
+set(hProgFill, 'Position', [0.22, 0.37, 0.56 * frac, 0.045]);
+set(hProgTxt, 'String', sprintf('Simulating step %d/%d (%.0f%%) | Elapsed: %.1fs%s', ...
+    k, nSteps, pct, elapsed, etaStr));
+drawnow limitrate;
+end
+
+function res = tryLoadCachedResult(projectRoot, presetName, maxDuration, cameraProfile, vehicleFidelity, roadFrictionOpt)
+res = [];
+if ~strcmp(cameraProfile, 'default_fcw') || ~strcmp(vehicleFidelity, 'kinematic') || ~isempty(roadFrictionOpt)
+    return;
+end
+matPath = fullfile(projectRoot, 'results', 'benchmark_results.mat');
+if ~isfile(matPath)
+    return;
+end
+try
+    data = load(matPath, 'scenarioResults');
+    if ~isfield(data, 'scenarioResults') || ~iscell(data.scenarioResults)
+        return;
+    end
+    targetPreset = char(presetName);
+    matched = [];
+    for i = 1:numel(data.scenarioResults)
+        cand = data.scenarioResults{i};
+        if isstruct(cand) && isfield(cand, 'presetName') && strcmpi(char(cand.presetName), targetPreset)
+            matched = cand;
+            break;
+        end
+    end
+    if isempty(matched) || ~isfield(matched, 'time') || ~isfield(matched, 'ego') || ...
+            ~isfield(matched, 'light') || ~isfield(matched, 'lead') || ~isfield(matched, 'control')
+        return;
+    end
+
+    origSteps = matched.numSteps;
+    if ~isfield(matched, 'config') || ~isstruct(matched.config)
+        matched.config = struct('cameraProfile', 'default_fcw', ...
+            'vehicleFidelity', 'kinematic', 'roadFriction', 0.90);
+    end
+
+    if isfield(matched, 'dt') && matched.dt > 0
+        dt = matched.dt;
+    elseif numel(matched.time) >= 2
+        dt = matched.time(2) - matched.time(1);
+    else
+        dt = 0.05;
+    end
+
+    if isfinite(maxDuration) && maxDuration > 0 && maxDuration < matched.time(end)
+        nKeep = min(origSteps, max(1, floor(maxDuration / dt + 1e-9) + 1));
+        matched = sliceCachedResult(matched, nKeep, origSteps);
+    end
+    res = matched;
+catch ME
+    warning('runDemo:CacheLoadFailed', 'Falling back to live simulation (%s).', ME.message);
+    res = [];
+end
+end
+
+function res = sliceCachedResult(res, nKeep, origSteps)
+res.numSteps = nKeep;
+res.time = res.time(1:nKeep);
+subStructs = {'ego', 'light', 'lead', 'control', 'safety', 'timeSeries'};
+for s = 1:numel(subStructs)
+    sn = subStructs{s};
+    if isfield(res, sn) && isstruct(res.(sn))
+        fns = fieldnames(res.(sn));
+        for f = 1:numel(fns)
+            val = res.(sn).(fns{f});
+            if size(val, 1) == origSteps
+                if ismatrix(val)
+                    res.(sn).(fns{f}) = val(1:nKeep, :);
+                end
+            elseif numel(val) == origSteps && isvector(val)
+                res.(sn).(fns{f}) = val(1:nKeep);
+            end
+        end
+    end
+end
+end
+
+function vis = normalizeVisibleOpt(val)
+if islogical(val)
+    if val
+        vis = 'on';
+    else
+        vis = 'off';
+    end
+else
+    s = lower(strtrim(char(string(val))));
+    if ismember(s, {'off', '0', 'false', 'no'})
+        vis = 'off';
+    else
+        vis = 'on';
+    end
+end
+end
+
+function mp4Path = transcodeAviToMp4(aviPath)
+mp4Path = '';
+[ffStatus, ~] = system('command -v ffmpeg >/dev/null 2>&1');
+if ffStatus ~= 0
+    warning('runDemo:MissingFFmpeg', 'ffmpeg not found on PATH; skipping MP4 transcode for %s.', aviPath);
+    return;
+end
+[vDir, vBase, ~] = fileparts(aviPath);
+outMp4 = fullfile(vDir, [vBase, '.mp4']);
+cmd = sprintf('ffmpeg -y -loglevel error -i "%s" -c:v libx264 -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -crf 18 "%s"', ...
+    aviPath, outMp4);
+[status, cmdOut] = system(cmd);
+if status == 0 && isfile(outMp4)
+    mp4Path = outMp4;
+    fprintf('Transcoded MP4 video -> %s\n', mp4Path);
+else
+    warning('runDemo:FFmpegFailed', 'MP4 transcode failed (exit %d): %s', status, strtrim(cmdOut));
+end
+end
+
+function cleanAxesUI(ax)
+try
+    disableDefaultInteractivity(ax);
+catch
+end
+try
+    if isprop(ax, 'Toolbar') && ~isempty(ax.Toolbar)
+        ax.Toolbar.Visible = 'off';
+    end
+catch
+end
 end
 
 function closeVideoSafe(vw)

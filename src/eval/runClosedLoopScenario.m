@@ -16,6 +16,10 @@ presetName = char(string(presetName));
 verbose = getOpt(options, 'verbose', false);
 saveFrames = getOpt(options, 'saveFrames', true);
 useSimulinkTLSchedule = getOpt(options, 'useStateflowSchedule', true);
+progressFcn = getOpt(options, 'progressFcn', []);
+if ~isempty(progressFcn) && ~isa(progressFcn, 'function_handle')
+    progressFcn = [];
+end
 cameraProfile = lower(strtrim(char(string(getOpt(options, 'cameraProfile', 'default_fcw')))));
 vehicleFidelity = lower(strtrim(char(string(getOpt(options, 'vehicleFidelity', 'kinematic')))));
 if isfield(options, 'roadFriction') && ~isempty(options.roadFriction) && isfinite(options.roadFriction)
@@ -109,6 +113,7 @@ sampleFramesCell = cell(1, numSteps);
 numCaptured = 0;
 
 egoVehicleDims = getEgoDims(scenario);
+simTic = tic;
 
 for k = 1:numSteps
     t = timeVec(k);
@@ -243,6 +248,13 @@ for k = 1:numSteps
     if k < numSteps
         nextPose = invokeEgoPlant(egoPose, accelCmd(k), steerCmd(k), dt, plantCfg);
         egoPose = normalizeEgoPose(nextPose);
+    end
+
+    if ~isempty(progressFcn) && (k == 1 || mod(k, 10) == 0 || k == numSteps)
+        try
+            progressFcn(k, numSteps, toc(simTic));
+        catch
+        end
     end
 end
 
