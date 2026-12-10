@@ -3,7 +3,11 @@
 Closed-loop **MATLAB®**, **Simulink®**, **Stateflow®**, and **Unreal Engine® (Sim3D)** autonomous intersection negotiation and traffic light perception pipeline in the **US City Block** environment.
 
 ---
+# Youtube
 
+[![Watch the demo](https://img.youtube.com/vi/TMl-DX6LVxI/0.jpg)](https://www.youtube.com/watch?v=TMl-DX6LVxI)
+
+---
 ## System Architecture
 
 ```mermaid
