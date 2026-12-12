@@ -27,8 +27,24 @@ generateFig1Trajectories(summary, scenarioResults, fig1Path);
 generateFig2PerceptionMontage(summary, scenarioResults, fig2Path);
 generateFig3QuantitativeAnalysis(summary, fig3Path);
 
-plotFiles = struct('fig1', fig1Path, 'fig2', fig2Path, 'fig3', fig3Path);
+figUnrealPath = '';
+if isfield(summary, 'unrealBenchmark') && isstruct(summary.unrealBenchmark)
+    uBench = summary.unrealBenchmark;
+    if isfield(uBench, 'executed') && logical(uBench.executed) && ...
+            isfield(uBench, 'perScene') && ~isempty(uBench.perScene)
+        figUnrealPath = fullfile(outDir, 'fig_unreal_comparison.png');
+        generateFigUnrealComparison(summary, uBench, figUnrealPath);
+    elseif isfield(uBench, 'reason') && ~isempty(uBench.reason)
+        fprintf('[Info] Unreal benchmark not executed (%s); skipping fig_unreal_comparison.png.\n', ...
+            char(string(uBench.reason)));
+    end
+end
+
+plotFiles = struct('fig1', fig1Path, 'fig2', fig2Path, 'fig3', fig3Path, 'figUnreal', figUnrealPath);
 fprintf('Generated plots:\n  %s\n  %s\n  %s\n', fig1Path, fig2Path, fig3Path);
+if ~isempty(figUnrealPath) && isfile(figUnrealPath)
+    fprintf('  %s\n', figUnrealPath);
+end
 end
 
 %% ---- Input Resolution ----
@@ -598,8 +614,9 @@ end
 function [mapImg, spatialRef] = loadUSCityMapAssets(res)
 mapImg = [];
 spatialRef = [];
-imgPath = '/MATLAB/toolbox/driving/core/drivingdata/sim3d_USCityBlock.jpg';
-refPath = '/MATLAB/toolbox/driving/core/drivingdata/sim3d_SpatialReferences.mat';
+drivingDataDir = fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata');
+imgPath = fullfile(drivingDataDir, 'sim3d_USCityBlock.jpg');
+refPath = fullfile(drivingDataDir, 'sim3d_SpatialReferences.mat');
 
 if ~isempty(res) && isfield(res, 'cfg') && isfield(res.cfg, 'usCityMap')
     uMap = res.cfg.usCityMap;
@@ -670,4 +687,115 @@ function closeSafe(f)
 if isgraphics(f)
     close(f);
 end
+end
+
+%% ---- Optional Figure: Synthetic vs Unreal Sim3D Comparison ----
+
+function generateFigUnrealComparison(summary, uBench, outPath)
+perSyn = summary.perScenario;
+perUnr = uBench.perScene;
+
+synNames = arrayfun(@(x) char(string(x.presetName)), perSyn, 'UniformOutput', false);
+unrNames = arrayfun(@(x) char(string(x.presetName)), perUnr, 'UniformOutput', false);
+[commonNames, idxSyn, idxUnr] = intersect(synNames, unrNames, 'stable');
+if isempty(commonNames)
+    return;
+end
+
+n = numel(commonNames);
+labels = cellfun(@(s) strrep(s, '_', ' '), commonNames, 'UniformOutput', false);
+
+synAcc = arrayfun(@(x) double(x.classificationAccuracyPct), perSyn(idxSyn));
+unrAcc = arrayfun(@(x) double(x.classificationAccuracyPct), perUnr(idxUnr));
+
+synRMSE = arrayfun(@(x) double(x.lightDistRMSE_m), perSyn(idxSyn));
+unrRMSE = arrayfun(@(x) double(x.lightDistRMSE_m), perUnr(idxUnr));
+synRMSE(~isfinite(synRMSE)) = nan;
+unrRMSE(~isfinite(unrRMSE)) = nan;
+
+synStopErr = arrayfun(@(x) double(x.stopLineError_m), perSyn(idxSyn));
+unrStopErr = arrayfun(@(x) double(x.stopLineError_m), perUnr(idxUnr));
+synStopErr(~isfinite(synStopErr)) = nan;
+unrStopErr(~isfinite(unrStopErr)) = nan;
+
+f = figure('Visible', 'off', 'Color', 'w', 'Position', [60, 60, 1550, 920]);
+cleanupObj = onCleanup(@() closeSafe(f));
+
+tl = tiledlayout(f, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+title(tl, 'Closed-Loop Benchmark: Synthetic Camera Renderer vs Unreal Engine Sim3D', ...
+    'FontSize', 15, 'FontWeight', 'bold', 'Color', [0.10 0.12 0.16]);
+
+% (a) Classification Accuracy
+ax1 = nexttile(tl, 1);
+hold(ax1, 'on');
+b1 = bar(ax1, 1:n, [synAcc(:), unrAcc(:)], 'grouped');
+b1(1).FaceColor = [0.18 0.48 0.82];
+b1(2).FaceColor = [0.16 0.68 0.44];
+xticks(ax1, 1:n);
+xticklabels(ax1, labels);
+xtickangle(ax1, 28);
+ylim(ax1, [0, 112]);
+ylabel(ax1, 'Accuracy [%]');
+title(ax1, '(a) Traffic Light Classification Accuracy', 'FontWeight', 'bold');
+legend(ax1, {'Synthetic Renderer', 'Unreal Sim3D'}, 'Location', 'southoutside', 'Orientation', 'horizontal');
+grid(ax1, 'on');
+hold(ax1, 'off');
+
+% (b) Traffic Light Distance RMSE
+ax2 = nexttile(tl, 2);
+hold(ax2, 'on');
+b2 = bar(ax2, 1:n, [synRMSE(:), unrRMSE(:)], 'grouped');
+b2(1).FaceColor = [0.18 0.48 0.82];
+b2(2).FaceColor = [0.90 0.50 0.16];
+xticks(ax2, 1:n);
+xticklabels(ax2, labels);
+xtickangle(ax2, 28);
+ylabel(ax2, 'Light Distance RMSE [m]');
+title(ax2, '(b) Fused Traffic Light Distance RMSE', 'FontWeight', 'bold');
+legend(ax2, {'Synthetic Renderer', 'Unreal Sim3D'}, 'Location', 'southoutside', 'Orientation', 'horizontal');
+grid(ax2, 'on');
+hold(ax2, 'off');
+
+% (c) Stop-Line Stopping Error
+ax3 = nexttile(tl, 3);
+hold(ax3, 'on');
+b3 = bar(ax3, 1:n, [synStopErr(:), unrStopErr(:)], 'grouped');
+b3(1).FaceColor = [0.18 0.48 0.82];
+b3(2).FaceColor = [0.58 0.32 0.74];
+xticks(ax3, 1:n);
+xticklabels(ax3, labels);
+xtickangle(ax3, 28);
+ylabel(ax3, 'Stop-Line Error [m]');
+title(ax3, '(c) Stop-Line Stopping Error', 'FontWeight', 'bold');
+legend(ax3, {'Synthetic Renderer', 'Unreal Sim3D'}, 'Location', 'southoutside', 'Orientation', 'horizontal');
+grid(ax3, 'on');
+hold(ax3, 'off');
+
+% (d) Aggregate Summary Card
+ax4 = nexttile(tl, 4);
+axis(ax4, 'off');
+hold(ax4, 'on');
+rectangle(ax4, 'Position', [0.02 0.04 0.96 0.92], 'FaceColor', [0.96 0.97 0.99], ...
+    'EdgeColor', [0.75 0.78 0.84], 'LineWidth', 1.2, 'Curvature', 0.04);
+text(ax4, 0.07, 0.88, 'Aggregate Synthetic vs Unreal Summary', 'FontSize', 12, 'FontWeight', 'bold');
+
+sAgg = summary.aggregate;
+uAgg = uBench.aggregate;
+lines = { ...
+    sprintf('Matched Scenarios: %d (Unreal executed: %d/%d)', n, uAgg.numExecuted, uAgg.numScenes), ...
+    sprintf('Overall Accuracy: Synthetic %.1f%% | Unreal %.1f%%', sAgg.overallAccuracyPct, uAgg.overallAccuracyPct), ...
+    sprintf('Known-Only Accuracy: Synthetic %.1f%% | Unreal %.1f%%', sAgg.knownOnlyAccuracyPct, uAgg.knownOnlyAccuracyPct), ...
+    sprintf('False Green on Red: Synthetic %d | Unreal %d', sAgg.totalFalseGreenOnRedCount, uAgg.totalFalseGreenOnRedCount), ...
+    sprintf('Mean Light Dist RMSE: Synthetic %.2fm | Unreal %.2fm', sAgg.aggregateLightDistRMSE_m, uAgg.meanLightDistRMSE_m), ...
+    sprintf('Mean Stop-Line Err: Synthetic %.2fm | Unreal %.2fm', sAgg.meanStopLineError_m, uAgg.meanStopLineError_m), ...
+    sprintf('Total Collisions: Synthetic %d | Unreal %d', sAgg.totalCollisions, uAgg.totalCollisions) ...
+};
+for k = 1:numel(lines)
+    text(ax4, 0.07, 0.76 - (k-1)*0.095, lines{k}, 'FontSize', 10, 'Color', [0.12 0.14 0.18]);
+end
+xlim(ax4, [0 1]);
+ylim(ax4, [0 1]);
+hold(ax4, 'off');
+
+exportgraphics(f, outPath, 'Resolution', 200);
 end

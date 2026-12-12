@@ -81,23 +81,24 @@ if max(imgD(:)) < 0.03
 end
 
 % Adaptive image statistics & contrast/haze normalization (upper road/sky ROI)
-roiMaxRow = min(H, max(16, round((0.74 + 0.06 * double(isFisheye)) * H)));
+horizonInfo = resolveHorizonParams(options, H);
+roiMaxRow = min(H, max(16, round(max(0.74 + 0.06 * double(isFisheye), horizonInfo.roiFrac) * H)));
 roiImg = imgD(1:roiMaxRow, :, :);
 
 [imgClean, imgDehazed, labEnh, isDegraded] = enhanceImageForWeather(roiImg);
 
 % Pass A: Bulb-seeded detection on clean / mildly normalized image
-candsA = findBulbSeededCandidates(roiImg, imgClean, labEnh, prevState, H, W, isFisheye, false);
+candsA = findBulbSeededCandidates(roiImg, imgClean, labEnh, prevState, H, W, isFisheye, false, horizonInfo);
 
 % Pass B: If degraded (fog/rain/glare) or Pass A found no strong candidate, run dehazed pass
 candsB = emptyCandidateArray();
 if isDegraded || isempty(candsA) || max([candsA.confidence]) < 0.50
     labDehazed = rgb2lab(imgDehazed);
-    candsB = findBulbSeededCandidates(roiImg, imgDehazed, labDehazed, prevState, H, W, isFisheye, true);
+    candsB = findBulbSeededCandidates(roiImg, imgDehazed, labDehazed, prevState, H, W, isFisheye, true, horizonInfo);
 end
 
 % Pass C: Dark-housing-seeded detection (rescues heavily occluded, fogged, or glare-veiled bulbs)
-candsC = findHousingSeededCandidates(roiImg, imgDehazed, labEnh, prevState, H, W, isFisheye);
+candsC = findHousingSeededCandidates(roiImg, imgDehazed, labEnh, prevState, H, W, isFisheye, horizonInfo);
 
 allCands = mergeCandidateLists(candsA, candsB, candsC);
 if isempty(allCands)
@@ -182,7 +183,10 @@ end
 
 %% ---- Pass A/B: Bulb-Seeded Candidate Detection + Housing Verification ----
 
-function cands = findBulbSeededCandidates(roiOrig, roiProc, labProc, prevState, fullH, fullW, isFisheye, isDehazedPass)
+function cands = findBulbSeededCandidates(roiOrig, roiProc, labProc, prevState, fullH, fullW, isFisheye, isDehazedPass, horizonInfo)
+if nargin < 9 || isempty(horizonInfo)
+    horizonInfo = resolveHorizonParams(struct(), fullH);
+end
 cands = emptyCandidateArray();
 [roiH, roiW, ~] = size(roiProc);
 
@@ -252,7 +256,8 @@ greenCoreMask = greenMask & ((Vch >= 0.42) | (localContrast >= 0.10)) & (oppRG <
 
 stateCodes = [3, 2, 1];
 masks = {redMask, yellowMask, greenMask};
-minArea = max(4, round((fullH * fullW) / 76800)); % 4 px at 480x640
+    minArea = max(4, round((fullH * fullW) / 76800)); % 4 px at 480x640
+    maxArea = max(900, round(900 * (fullH * fullW) / (480 * 640)));
 
 for mIdx = 1:3
     stCode = stateCodes(mIdx);
@@ -273,7 +278,7 @@ for mIdx = 1:3
 
     % If a green blob is abnormally large (merged with tree canopy), re-segment using bright core
     if stCode == 1 && ~isempty(stats)
-        hasGiant = any([stats.Area] > 900);
+        hasGiant = any([stats.Area] > maxArea);
         if hasGiant && any(greenCoreMask(:))
             coreClean = bwareaopen(greenCoreMask, minArea);
             if any(coreClean(:))
@@ -292,7 +297,7 @@ for mIdx = 1:3
         bh = bb(4);
 
         % Reject huge blobs (foliage/signs/walls/tree trunks) or degenerate 1px streaks (rain streaks)
-        if s.Area > 900 || max(bw, bh) > 0.15 * fullH
+        if s.Area > maxArea || max(bw, bh) > 0.15 * fullH
             continue;
         end
         if max(bw, bh) < 2.5
@@ -327,7 +332,7 @@ for mIdx = 1:3
         % Score shape, color, housing verification, and forward corridor geometry
         cand = evaluateBulbCandidate( ...
             refinedState, bb, s, sMean, roiOrig, Vorig, Vch, Sch, L_lab, ...
-            roiH, roiW, fullH, fullW, prevState, isFisheye, isDehazedPass, false);
+            roiH, roiW, fullH, fullW, prevState, isFisheye, isDehazedPass, false, horizonInfo);
 
         if ~isempty(cand) && cand.confidence >= 0.24
             cands(end+1) = cand; %#ok<AGROW>
@@ -338,7 +343,10 @@ end
 
 %% ---- Pass C: Dark-Housing-Seeded Rescue (Heavy Occlusion / Dimmed Lights) ----
 
-function cands = findHousingSeededCandidates(roiOrig, roiDehazed, labEnh, prevState, fullH, fullW, isFisheye)
+function cands = findHousingSeededCandidates(roiOrig, roiDehazed, labEnh, prevState, fullH, fullW, isFisheye, horizonInfo)
+if nargin < 8 || isempty(horizonInfo)
+    horizonInfo = resolveHorizonParams(struct(), fullH);
+end
 cands = emptyCandidateArray();
 [roiH, roiW, ~] = size(roiDehazed);
 
@@ -374,11 +382,12 @@ if mean(Vorig(:) > 0.85) > 0.08
     stats = [stats(:); statsV(:); statsH(:)];
 end
 
+imgScale = max(1.0, fullH / 480.0);
 for k = 1:numel(stats)
     bb = stats(k).BoundingBox;
     hw = bb(3);
     hh = bb(4);
-    if hw < 6 || hh < 6 || min(hw, hh) > 36 || max(hw, hh) > 95
+    if hw < 6 || hh < 6 || min(hw, hh) > 36 * imgScale || max(hw, hh) > 95 * imgScale
         continue;
     end
     aspectRatio = max(hw, hh) / max(1, min(hw, hh));
@@ -538,7 +547,7 @@ for k = 1:numel(stats)
 
         cand = evaluateBulbCandidate( ...
             guessState, globalBulbBbox, sShim, mean(subS(px)), roiOrig, Vorig, Vd, Sd, labEnh(:,:,1), ...
-            roiH, roiW, fullH, fullW, prevState, isFisheye, true, true);
+            roiH, roiW, fullH, fullW, prevState, isFisheye, true, true, horizonInfo);
 
         if ~isempty(cand)
             cand.confidence = min(1.0, cand.confidence + 0.06 * slotConsistency);
@@ -646,9 +655,12 @@ end
 end
 
 function cand = evaluateBulbCandidate(stateCode, bb, regStats, sMean, roiOrig, Vorig, Vch, Sch, L_lab, ...
-    roiH, roiW, fullH, fullW, prevState, isFisheye, isDehazedPass, isFromHousing)
+    roiH, roiW, fullH, fullW, prevState, isFisheye, isDehazedPass, isFromHousing, horizonInfo)
 if nargin < 17 || isempty(isFromHousing)
     isFromHousing = false;
+end
+if nargin < 18 || isempty(horizonInfo)
+    horizonInfo = resolveHorizonParams(struct(), fullH);
 end
 cand = [];
 bx = bb(1); by = bb(2); bw = bb(3); bh = bb(4);
@@ -661,9 +673,9 @@ corridorScaleX = 0.22 * fullW;
 if isFisheye
     corridorCenterX = 0.50 * fullW;
     corridorScaleX = 0.14 * fullW;
-    vHoriz = 0.46 * fullH;
+    vHoriz = horizonInfo.vHorizFish;
 else
-    vHoriz = 0.465 * fullH;
+    vHoriz = horizonInfo.vHorizPin;
 end
 if ~isFisheye && cy > vHoriz - 5.0
     return;
@@ -798,8 +810,8 @@ if stateCode == 1 && (housingScore < 0.40 || (vOrigPeak < 0.42 && housingScore <
     return;
 end
 % Fisheye wide-angle guard: enforce upper sky corridor, compact bulb, and strong housing
-if isFisheye && (cy > 0.44 * fullH || aspect < 0.42 || lateralScore < 0.52 || ...
-        housingScore < 0.48 || vPeak < 0.65 || regStats.Area < 12)
+if isFisheye && (cy > horizonInfo.fishMaxCyRatio * fullH || aspect < 0.42 || lateralScore < 0.52 || ...
+        housingScore < 0.48 || vPeak < 0.55 || regStats.Area < 12)
     return;
 end
 
@@ -1328,9 +1340,20 @@ end
 
 function cam = resolveMonoCam(options)
 persistent cachedMono
-if isstruct(options) && isfield(options, 'cameraSensor') && isa(options.cameraSensor, 'monoCamera')
-    cam = options.cameraSensor;
-    return;
+if isstruct(options) && isfield(options, 'cameraSensor') && ~isempty(options.cameraSensor)
+    cs = options.cameraSensor;
+    if isa(cs, 'monoCamera') || (isstruct(cs) && isfield(cs, 'Intrinsics'))
+        cam = cs;
+        return;
+    end
+end
+if isstruct(options) && isfield(options, 'cameraProfile') && ~isempty(options.cameraProfile)
+    try
+        cInfo = createCustomCameraSensor(char(string(options.cameraProfile)));
+        cam = cInfo.sensor;
+        return;
+    catch
+    end
 end
 if isempty(cachedMono)
     p = fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata', 'FCWDemoMonoCameraSensor.mat');
@@ -1340,6 +1363,57 @@ if isempty(cachedMono)
     end
 end
 cam = cachedMono;
+end
+
+function info = resolveHorizonParams(options, fullH)
+info = struct( ...
+    'vHorizPin', 0.465 * fullH, ...
+    'vHorizFish', 0.46 * fullH, ...
+    'fishMaxCyRatio', 0.46, ...
+    'roiFrac', 0.74);
+
+cam = [];
+if isstruct(options) && isfield(options, 'cameraSensor') && ~isempty(options.cameraSensor)
+    cs = options.cameraSensor;
+    if isa(cs, 'monoCamera') || (isstruct(cs) && isfield(cs, 'Intrinsics'))
+        cam = cs;
+    end
+elseif isstruct(options) && isfield(options, 'cameraProfile') && ~isempty(options.cameraProfile)
+    try
+        cInfo = createCustomCameraSensor(char(string(options.cameraProfile)));
+        cam = cInfo.sensor;
+    catch
+    end
+end
+
+if ~isempty(cam)
+    try
+        [~, R] = getMonoCamExtrinsics(cam);
+        K = cam.Intrinsics.IntrinsicMatrix;
+        uvwH = ([1, 0, 0] * R) * K;
+        if uvwH(3) > 1e-4
+            vCam = uvwH(2) / uvwH(3);
+            % Scale if fullH differs from sensor ImageSize(1)
+            if isfield(cam.Intrinsics, 'ImageSize') || isprop(cam.Intrinsics, 'ImageSize')
+                camH = double(cam.Intrinsics.ImageSize(1));
+                if camH > 0
+                    vCam = vCam * (fullH / camH);
+                end
+            end
+            info.vHorizPin = min(0.85 * fullH, max(0.35 * fullH, vCam));
+            info.roiFrac = min(0.90, max(0.74, (info.vHorizPin / fullH) + 0.14));
+        end
+        if (isfield(cam, 'Pitch') || isprop(cam, 'Pitch')) && double(cam.Pitch) < 0
+            upDeg = -double(cam.Pitch);
+            info.fishMaxCyRatio = min(0.62, 0.46 + 0.03 * upDeg);
+            info.vHorizFish = info.fishMaxCyRatio * fullH;
+        end
+    catch
+    end
+elseif isstruct(options) && isfield(options, 'horizonRow') && ~isempty(options.horizonRow) && isfinite(options.horizonRow)
+    info.vHorizPin = min(0.85 * fullH, max(0.35 * fullH, double(options.horizonRow)));
+    info.roiFrac = min(0.90, max(0.74, (info.vHorizPin / fullH) + 0.14));
+end
 end
 
 function fi = resolveFisheyeIntrinsics(options)
@@ -1375,7 +1449,7 @@ elseif isa(img, 'uint16')
     imgD = double(img) / 65535.0;
 else
     imgD = double(img);
-    if max(imgD(:)) > 1.0 + 1e-6
+    if max(imgD(:)) > 2.0
         imgD = imgD / 255.0;
     end
     imgD = min(1.0, max(0.0, imgD));

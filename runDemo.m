@@ -1313,7 +1313,11 @@ end
 
 function mp4Path = transcodeAviToMp4(aviPath)
 mp4Path = '';
-[ffStatus, ~] = system('command -v ffmpeg >/dev/null 2>&1');
+if ispc
+    [ffStatus, ~] = system('where ffmpeg >NUL 2>&1');
+else
+    [ffStatus, ~] = system('command -v ffmpeg >/dev/null 2>&1');
+end
 if ffStatus ~= 0
     warning('runDemo:MissingFFmpeg', 'ffmpeg not found on PATH; skipping MP4 transcode for %s.', aviPath);
     return;

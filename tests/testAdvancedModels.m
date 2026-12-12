@@ -229,9 +229,8 @@ classdef testAdvancedModels < matlab.unittest.TestCase
             testCase.verifyTrue(isstruct(comp));
             testCase.verifyEqual(numel(comp.cameraGeometry), 4);
             testCase.verifyEqual(numel(comp.dynamicsPlantBenchmark), 4);
-            if desktop('-inuse')
-                testCase.verifyTrue(isfile(comp.artifacts.fig4Path), 'fig4_advanced_comparison.png must be created in desktop mode.');
-            end
+            testCase.verifyTrue(isfile(comp.artifacts.fig4Path), ...
+                'fig4_advanced_comparison.png must be created in both headless -batch and desktop modes.');
             testCase.verifyTrue(isfile(comp.artifacts.jsonPath), 'advanced_comparison.json must be created.');
 
             decoded = jsondecode(fileread(comp.artifacts.jsonPath));

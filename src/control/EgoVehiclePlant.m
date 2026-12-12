@@ -13,6 +13,16 @@ classdef EgoVehiclePlant
 %
 %   nextPose always preserves [x, y, z, yawDeg, speed, accel] and includes
 %   [fidelity, vy, yawRateRad, slipAngleDeg, frontLoadN, rearLoadN].
+%
+%   Vehicle Dynamics Blockset (vehdynlibeom) alignment:
+%     'dynamic_bicycle' uses the same ISO 8855 planar 3-DOF single-track
+%     parameterization as 'vehdynlibeom/Vehicle Body 3DOF Single Track'
+%     (Mass->m, Lf->a, Lr->b, CgHeight->h, Iz->Izz, Cf->Cy_f, Cr->Cy_r,
+%     FrontalArea->Af, Cd->Cd, Gravity->g, RoadFriction->mu, GradeDeg->GndPlnPitch),
+%     while adding high-level accelCmd actuator lag, rolling resistance, and
+%     low-speed kinematic blending for fast step-by-step MATLAB execution.
+%     Use EgoVehiclePlant.toVehicleDynamicsBlocksetParams(...) to export or
+%     apply matching parameters to a Simulink VDBS block.
 
     properties
         Fidelity (1,:) char = 'kinematic'
@@ -420,6 +430,70 @@ classdef EgoVehiclePlant
             nextPose = buildOutputPose( ...
                 x, y, pose.z, yawDegNext, vx, aActual, ...
                 'dynamic_bicycle', vy, r, slipAngleDeg, frontLoadN, rearLoadN);
+        end
+
+        function vdbs = toVehicleDynamicsBlocksetParams(cfgOrPlant, initialPose)
+            %TOVEHICLEDYNAMICSBLOCKSETPARAMS Map EgoVehiclePlant parameters to vehdynlibeom.
+            %   vdbs = EgoVehiclePlant.toVehicleDynamicsBlocksetParams(cfgOrPlant, initialPose)
+            %   returns parameter mappings aligned with Vehicle Dynamics Blockset
+            %   'vehdynlibeom/Vehicle Body 3DOF Single Track' and
+            %   'vehdynlibeom/Bicycle Model - Velocity Input'.
+            if nargin < 1 || isempty(cfgOrPlant)
+                plant = EgoVehiclePlant();
+            elseif isa(cfgOrPlant, 'EgoVehiclePlant')
+                plant = cfgOrPlant;
+            else
+                plant = EgoVehiclePlant(cfgOrPlant);
+            end
+            if nargin < 2 || isempty(initialPose)
+                pose = normalizePoseInput(struct());
+            else
+                pose = normalizePoseInput(initialPose);
+            end
+
+            vdbs = struct();
+            vdbs.referenceBlock = 'vehdynlibeom/Vehicle Body 3DOF Single Track';
+            vdbs.kinematicReferenceBlock = 'vehdynlibeom/Bicycle Model - Velocity Input';
+            vdbs.hasToolbox = logical(license('test', 'Vehicle_Dynamics_Blockset')) || ...
+                (exist('vehdynlibeom', 'file') == 4);
+            vdbs.blockParams = struct( ...
+                'trackMode', 'Single (bicycle)', ...
+                'CalphaMode', 'Constant', ...
+                'm', num2str(plant.Mass, '%.6g'), ...
+                'a', num2str(plant.Lf, '%.6g'), ...
+                'b', num2str(plant.Lr, '%.6g'), ...
+                'h', num2str(plant.CgHeight, '%.6g'), ...
+                'Izz', num2str(plant.Iz, '%.6g'), ...
+                'Cy_f', num2str(plant.Cf, '%.6g'), ...
+                'Cy_r', num2str(plant.Cr, '%.6g'), ...
+                'Af', num2str(plant.FrontalArea, '%.6g'), ...
+                'Cd', num2str(plant.Cd, '%.6g'), ...
+                'g', num2str(plant.Gravity, '%.6g'), ...
+                'mu', num2str(plant.RoadFriction, '%.6g'), ...
+                'GndPlnPitch', num2str(deg2rad(plant.GradeDeg), '%.6g'), ...
+                'X_o', num2str(pose.x, '%.6g'), ...
+                'Y_o', num2str(pose.y, '%.6g'), ...
+                'xdot_o', num2str(pose.speed, '%.6g'), ...
+                'ydot_o', num2str(pose.vy, '%.6g'), ...
+                'psi_o', num2str(deg2rad(pose.yawDeg), '%.6g'), ...
+                'r_o', num2str(pose.yawRateRad, '%.6g'));
+            vdbs.notes = ['Aligned with vehdynlibeom/Vehicle Body 3DOF Single Track (ISO 8855: ' ...
+                '+X forward, +Y left, +Z up).'];
+        end
+
+        function applyToVehicleBody3DOFBlock(blkPath, cfgOrPlant, initialPose)
+            %APPLYTOVEHICLEBODY3DOFBLOCK Configure a Simulink VDBS 3DOF Single Track block.
+            if nargin < 2, cfgOrPlant = []; end
+            if nargin < 3, initialPose = []; end
+            vdbs = EgoVehiclePlant.toVehicleDynamicsBlocksetParams(cfgOrPlant, initialPose);
+            bp = vdbs.blockParams;
+            fns = fieldnames(bp);
+            args = cell(1, 2 * numel(fns));
+            for i = 1:numel(fns)
+                args{2*i - 1} = fns{i};
+                args{2*i} = bp.(fns{i});
+            end
+            set_param(blkPath, args{:});
         end
     end
 end

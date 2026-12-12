@@ -64,6 +64,9 @@ out.resultsFiles = struct( ...
     'fig1', plotFiles.fig1, ...
     'fig2', plotFiles.fig2, ...
     'fig3', plotFiles.fig3);
+if isfield(plotFiles, 'figUnreal') && ~isempty(plotFiles.figUnreal)
+    out.resultsFiles.figUnreal = plotFiles.figUnreal;
+end
 
 fprintf('=== TLN Project Pipeline Finished ===\n');
 end

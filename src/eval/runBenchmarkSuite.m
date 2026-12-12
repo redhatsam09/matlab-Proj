@@ -70,7 +70,7 @@ end
 
 if ~isempty(shardFiles)
     scenarioResults = loadShardFilesIntoOrder(shardFiles, scenarioList);
-elseif useParallelShards && numScenarios >= 4 && isunix && isfile('/MATLAB/bin/matlab')
+elseif useParallelShards && numScenarios >= 4 && isunix && isfile(resolveMatlabExecutable())
     scenarioResults = runShardedScenarios(projectRoot, scenarioList, options, numShards);
 end
 
@@ -189,9 +189,10 @@ agg.totalCollisions = sum([perScenarioMetrics.collisionCount]);
 agg.zeroCollisionsAllScenarios = all([perScenarioMetrics.zeroCollision]);
 agg.totalRedViolations = sum([perScenarioMetrics.redLightViolations]);
 
-% Run Simulink & Unreal model checks
+% Run Simulink & Unreal model checks + Unreal quantitative benchmark
 simulinkRun = runSimulinkClosedLoopCheck(projectRoot);
 unrealCheck = runUnrealSim3DUpdateCheck(projectRoot);
+unrealBenchmark = runUnrealBenchmarkCheck(resultsDir, options);
 
 summary = struct();
 summary.timestamp = char(datetime('now', 'Format', 'yyyy-MM-dd''T''HH:mm:ss'));
@@ -201,6 +202,7 @@ summary.confusionMatrixRYG = struct('labels', {{'Red', 'Yellow', 'Green'}}, 'cou
 summary.confusionMatrix4x4 = struct('labels', {{'Unknown', 'Green', 'Yellow', 'Red'}}, 'counts', confMat4x4);
 summary.simulinkRun = simulinkRun;
 summary.unrealCheck = unrealCheck;
+summary.unrealBenchmark = unrealBenchmark;
 
 % 1. Save CSV
 csvPath = fullfile(resultsDir, 'benchmark_metrics.csv');
@@ -228,6 +230,14 @@ fprintf('Light Dist RMSE: %.3f m | Lead Dist RMSE: %.3f m | Zero Collisions: %d\
     agg.aggregateLightDistRMSE_m, agg.aggregateLeadDistRMSE_m, agg.zeroCollisionsAllScenarios);
 fprintf('Simulink sim() OK: %d (stoppedBeforeLine=%d, minStopLineDistRed=%.2fm) | Unreal Sim3D update OK: %d\n', ...
     simulinkRun.success, simulinkRun.stoppedBeforeLine, simulinkRun.minStopLineDistRed, unrealCheck.updateSuccess);
+if unrealBenchmark.executed
+    uAgg = unrealBenchmark.aggregate;
+    fprintf('Unreal Benchmark EXECUTED (%d/%d scenes): Accuracy=%.2f%% | FalseGreen(Red/Total)=%d/%d | Collisions=%d\n', ...
+        uAgg.numExecuted, uAgg.numScenes, uAgg.overallAccuracyPct, ...
+        uAgg.totalFalseGreenOnRedCount, uAgg.totalFalseGreenCount, uAgg.totalCollisions);
+else
+    fprintf('Unreal Benchmark: NOT EXECUTED (%s)\n', unrealBenchmark.reason);
+end
 fprintf('Saved:\n  %s\n  %s\n  %s\n', csvPath, jsonPath, matPath);
 end
 
@@ -474,9 +484,75 @@ catch ME
 end
 end
 
+function uBench = runUnrealBenchmarkCheck(resultsDir, options)
+uBench = struct('available', false, 'executed', false, ...
+    'reason', 'runUnrealBenchmark not found on path.', ...
+    'dryRun', false, 'gpuAvailable', false, 'vulkanHardwareICD', false, ...
+    'presets', {{}}, 'perScene', struct([]), 'aggregate', struct(), ...
+    'savedFiles', struct());
+
+if ~logical(getOpt(options, 'runUnrealBenchmark', true))
+    uBench.reason = 'Skipped by options.runUnrealBenchmark=false.';
+    return;
+end
+if exist('runUnrealBenchmark', 'file') ~= 2
+    return;
+end
+
+uBench.available = true;
+try
+    args = {'SaveDir', resultsDir};
+    if isfield(options, 'unrealDryRun') && ~isempty(options.unrealDryRun)
+        args = [args, {'DryRun', logical(options.unrealDryRun)}];
+    end
+    if isfield(options, 'unrealPresets') && ~isempty(options.unrealPresets)
+        args = [args, {'Presets', options.unrealPresets}];
+    elseif isfield(options, 'presets') && ~isempty(options.presets)
+        args = [args, {'Presets', options.presets}];
+    end
+    if isfield(options, 'maxDuration') && ~isempty(options.maxDuration)
+        args = [args, {'SimDuration', double(options.maxDuration)}];
+    end
+    if isfield(options, 'dt') && ~isempty(options.dt)
+        args = [args, {'Dt', double(options.dt)}];
+    end
+
+    raw = runUnrealBenchmark(args{:});
+    if isstruct(raw)
+        fn = fieldnames(raw);
+        for k = 1:numel(fn)
+            uBench.(fn{k}) = raw.(fn{k});
+        end
+        uBench.available = true;
+        if ~isfield(uBench, 'executed')
+            uBench.executed = false;
+        end
+        if ~isfield(uBench, 'reason')
+            uBench.reason = '';
+        end
+    end
+catch ME
+    uBench.executed = false;
+    uBench.reason = ME.message;
+end
+end
+
+function matlabExe = resolveMatlabExecutable()
+if ispc
+    cand = fullfile(matlabroot, 'bin', 'matlab.exe');
+    if ~isfile(cand)
+        cand = fullfile(matlabroot, 'bin', 'matlab');
+    end
+else
+    cand = fullfile(matlabroot, 'bin', 'matlab');
+end
+matlabExe = cand;
+end
+
 function scenarioResults = runShardedScenarios(projectRoot, scenarioList, options, numShards)
 numScenarios = size(scenarioList, 1);
 numShards = min(max(2, round(numShards)), numScenarios);
+matlabExe = resolveMatlabExecutable();
 
 shardWorkDir = tempname;
 mkdir(shardWorkDir);
@@ -486,7 +562,12 @@ shardMatFiles = cell(numShards, 1);
 shardScriptFiles = cell(numShards, 1);
 shardLogFiles = cell(numShards, 1);
 
-threadsPerWorker = max(1, floor(16 / numShards));
+try
+    totalCores = feature('numcores');
+catch
+    totalCores = 8;
+end
+threadsPerWorker = max(1, floor(totalCores / numShards));
 tStart = tic;
 fprintf('=== Launching %d parallel MATLAB benchmark shards (%d scenarios) ===\n', numShards, numScenarios);
 
@@ -506,8 +587,8 @@ for s = 1:numShards
 
     writeShardScript(shardScriptFiles{s}, projectRoot, shardPresets, shardMatFiles{s}, options, threadsPerWorker);
     fprintf('  Shard %d: [%s]\n', s, strjoin(shardPresets, ', '));
-    fprintf(fidSh, '/MATLAB/bin/matlab -licmode onlinelicensing -batch "run(''%s'')" > "%s" 2>&1 &\npids="$pids $!"\n', ...
-        strrep(shardScriptFiles{s}, '''', ''''''), shardLogFiles{s});
+    fprintf(fidSh, '"%s" -licmode onlinelicensing -batch "run(''%s'')" > "%s" 2>&1 &\npids="$pids $!"\n', ...
+        matlabExe, strrep(shardScriptFiles{s}, '''', ''''''), shardLogFiles{s});
     if s < numShards
         fprintf(fidSh, 'sleep 3\n');
     end

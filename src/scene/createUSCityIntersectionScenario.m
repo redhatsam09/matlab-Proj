@@ -167,7 +167,7 @@ function cfg = createUSCityIntersectionScenario(presetName, options)
     refPath = [linspace(egoInitialPose.x, 45.0, nPath)', -1.9 * ones(nPath, 1)];
 
     % Load built-in US City Block map, spatial reference, and camera calibrations
-    drivingDataDir = '/MATLAB/toolbox/driving/core/drivingdata';
+    drivingDataDir = fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata');
     imgPath = fullfile(drivingDataDir, 'sim3d_USCityBlock.jpg');
     srMat = load(fullfile(drivingDataDir, 'sim3d_SpatialReferences.mat'));
     fishMat = load(fullfile(drivingDataDir, 'fisheyeCameraIntrinsics.mat'));

@@ -21,6 +21,7 @@ function comp = runAdvancedComparison(options)
 %     maxDuration     - Max closed-loop duration in seconds (default 14.0)
 %     resultsDir      - Output directory (default <projectRoot>/results)
 %     saveArtifacts   - true (default) to save PNG and JSON
+%     savePlot        - Save fig4_advanced_comparison.png (defaults to saveArtifacts; works in -batch)
 %     runClosedLoop   - Override auto-detection of Automated_Driving_Toolbox
 
 if nargin < 1 || isempty(options)
@@ -32,8 +33,7 @@ ensureProjectPaths(projectRoot);
 
 resultsDir = char(string(getOpt(options, 'resultsDir', fullfile(projectRoot, 'results'))));
 saveArtifacts = logical(getOpt(options, 'saveArtifacts', true));
-hasDesktopUI = logical(desktop('-inuse'));
-savePlot = logical(getOpt(options, 'savePlot', saveArtifacts && hasDesktopUI));
+savePlot = logical(getOpt(options, 'savePlot', saveArtifacts));
 cameraPreset = char(string(getOpt(options, 'cameraPreset', 'weather_fog')));
 dynamicsPreset = char(string(getOpt(options, 'dynamicsPreset', 'lead_vehicle_red')));
 maxDuration = double(getOpt(options, 'maxDuration', 14.0));
@@ -198,7 +198,7 @@ if saveArtifacts
         generateComparisonFigure(comp, brakeTraces, cornerTraces, fig4Path);
         comp.artifacts.fig4Saved = isfile(fig4Path);
     else
-        fprintf('[Info] Headless -batch session detected (desktop(''-inuse'') == 0); skipping PNG export. Run runAdvancedComparison in MATLAB Browser to save %s.\n', fig4Path);
+        fprintf('[Info] savePlot=false; skipping PNG export (%s).\n', fig4Path);
     end
 
     jsonPayload = sanitizeForJSON(comp);

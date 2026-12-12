@@ -319,15 +319,15 @@ if isfield(ctrlCfg, 'refPath') && isnumeric(ctrlCfg.refPath) && size(ctrlCfg.ref
     refPath = double(ctrlCfg.refPath(:, 1:2));
 end
 
-wheelbase = double(getVal(ctrlCfg, 'wheelbase', 2.8));
-lf = 0.5 * wheelbase;
-kCross = double(getVal(ctrlCfg, 'stanleyGain', 1.8));
-kSoft = 1.5;
-maxSteer = deg2rad(35.0);
+wheelbase = max(0.5, double(getVal(ctrlCfg, 'wheelbase', 2.8)));
+kCross = max(1e-3, double(getVal(ctrlCfg, 'stanleyGain', 1.8)));
+maxSteerDeg = min(179.9, max(1e-3, double(getVal(ctrlCfg, 'maxSteerDeg', 35.0))));
+maxSteer = deg2rad(maxSteerDeg);
 
 yawRad = deg2rad(pose.yawDeg);
-xf = pose.x + lf * cos(yawRad);
-yf = pose.y + lf * sin(yawRad);
+% Front-axle reference point (matches lateralControllerStanley Direction=1 convention)
+xf = pose.x + wheelbase * cos(yawRad);
+yf = pose.y + wheelbase * sin(yawRad);
 
 % Find nearest point on polyline segments
 bestDist2 = inf;
@@ -360,13 +360,37 @@ else
     psiPath = atan2(segVec(2), segVec(1));
 end
 
+vLong = max(0.0, double(pose.speed));
+if ~isfinite(vLong)
+    vLong = 0.0;
+end
+
+% Delegate to Automated Driving Toolbox lateralControllerStanley when licensed
+useToolboxStanley = logical(getVal(ctrlCfg, 'useToolboxStanley', true)) && ...
+    license('test', 'Automated_Driving_Toolbox') && ...
+    (exist('lateralControllerStanley', 'file') == 2);
+
+if useToolboxStanley
+    refPose = [bestProj(1), bestProj(2), rad2deg(psiPath)];
+    currPose = [pose.x, pose.y, pose.yawDeg];
+    steerDeg = lateralControllerStanley(refPose, currPose, vLong, ...
+        'Direction', 1, ...
+        'PositionGain', kCross, ...
+        'Wheelbase', wheelbase, ...
+        'MaxSteeringAngle', maxSteerDeg);
+    steerCmd = min(maxSteer, max(-maxSteer, deg2rad(double(steerDeg))));
+    return;
+end
+
+% Analytical Stanley fallback when Automated Driving Toolbox is unavailable
+kSoft = 1.0;
 headingErr = wrapToPiLocal(psiPath - yawRad);
 tUnit = [cos(psiPath), sin(psiPath)];
 relPos = [xf, yf] - bestProj;
 % Signed cross-track error (+ = left of path -> steer right negative)
 crossErr = tUnit(1) * relPos(2) - tUnit(2) * relPos(1);
 
-steerCmd = headingErr - atan2(kCross * crossErr, max(0.5, pose.speed) + kSoft);
+steerCmd = headingErr - atan2(kCross * crossErr, vLong + kSoft);
 steerCmd = min(maxSteer, max(-maxSteer, steerCmd));
 end
 

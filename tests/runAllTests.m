@@ -1,5 +1,5 @@
 function results = runAllTests()
-% RUNALLTESTS Execute the complete matlab.unittest verification suite for tln_project.
+% RUNALLTESTS Execute the complete matlab.unittest verification suite for TLN Project.
 %   Fails hard via assertSuccess(results) on any failed or incomplete test.
 
     testsDir = fileparts(mfilename('fullpath'));

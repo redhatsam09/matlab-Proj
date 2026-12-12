@@ -67,7 +67,7 @@ classdef SyntheticCameraRenderer
         function assets = loadAssets(cameraCfg)
             persistent cachedAssets;
             if isempty(cachedAssets)
-                d = '/MATLAB/toolbox/driving/core/drivingdata';
+                d = fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata');
                 mapImg = imread(fullfile(d, 'sim3d_USCityBlock.jpg'));
 
                 cachedAssets = struct();

@@ -9,33 +9,48 @@ Closed-loop **MATLAB®**, **Simulink®**, **Stateflow®**, and **Unreal Engine®
 
 https://www.youtube.com/watch?v=TMl-DX6LVxI
 ---
+## Execution Backends: MATLAB Synthetic vs. Unreal Engine (Sim3D)
+
+This repository provides **two distinct closed-loop execution backends** sharing the same perception, sensor fusion, Stateflow decision logic, and vehicle control algorithms:
+
+1. **MATLAB `SyntheticCameraRenderer` + `drivingScenario` Pipeline (CPU / Headless / Desktop):**
+   - Used by `runDemo.m`, `runVideoShowcase.m`, `runClosedLoopScenario.m`, `runBenchmarkSuite.m` (11-preset evaluation), and `runAdvancedComparison.m`.
+   - Renders `480x640` pinhole and fisheye dashcam frames (`SyntheticCameraRenderer.m`), steps `drivingScenario` + `MultiSensorSuite` (`visionDetectionGenerator`, `drivingRadarDataGenerator`, `lidarPointCloudGenerator`), and executes `detectTrafficLightState`, `fuseIntersectionPerception`, `stepTLNStateflow`, `LongitudinalNegotiationController` (`lateralControllerStanley` + `mpcmove`), and `EgoVehiclePlant` without requiring a GPU or Unreal Engine runtime.
+   - All quantitative metrics in `results/benchmark_metrics.csv`, `results/benchmark_summary.json`, and `results/fig1`..`fig3` come from this deterministic MATLAB pipeline.
+2. **Unreal Engine® (Sim3D) Pipeline (Hardware Vulkan SM5 GPU Required):**
+   - Implemented in `models/tln_unreal_sim3d.slx` (`src/unreal/buildUnrealSim3DModel.m`), `src/unreal/runUnrealScene3D.m`, and `src/unreal/runUnrealBenchmark.m`.
+   - Uses `USCityBlock` with `CoordinateSystem = 'ISO8855'` rooftop sensors (`PinholeCamera3D` `480x640`, `FisheyeCamera3D` `1500x2000`, `Lidar3D`) wired directly into `UnrealPerceptionFusion` (`detectTrafficLightState` + `fuseIntersectionPerception` using the `'sim3d_unreal'` camera profile: `Height = 1.79 m`, `Pitch = -2.5°` upward) -> `EgoNegotiationPlanner` -> `Longitudinal Controller Stanley`, with multi-part `TrafficLight_Primary` / `TrafficLight_Cross` actors (dark housings, poles/arms, and 3 lit/dim Red/Yellow/Green bulbs).
+   - Live UE5.4 `AutoVrtlEnv` execution requires a host with a hardware Vulkan SM5 GPU; on headless/CPU hosts, `tln_unreal_sim3d.slx` passes Simulink `Update Diagram` (`SimulationCommand = 'update'`), while `runUnrealScene3D` and `runUnrealBenchmark` perform cross-platform GPU/Vulkan preflight and exit cleanly with diagnostic fields (`ranUnreal = false` / `executed = false`, `reason`). No live Unreal screenshots or Unreal benchmark metrics were generated in this headless container.
+
 ## System Architecture
 
 ```mermaid
 flowchart LR
-    S["US City Block Scene and 11 Presets"] --> CAM["Custom Camera Profile (default_fcw, ar0233_automotive, wide_fov_urban, long_range_tele)"]
-    CAM --> M["Multi-Sensor Suite (Pinhole, Fisheye, LiDAR, Radar)"]
-    M --> P["Perception and Sensor Fusion (detectTrafficLightState + fuseIntersectionPerception)"]
+    S["US City Block Scene (drivingScenario / Unreal Sim3D)"] --> CAM["Camera Profile / Sim3D Sensors (Pinhole, Fisheye, LiDAR, Radar)"]
+    CAM --> P["Perception & Sensor Fusion (detectTrafficLightState + fuseIntersectionPerception)"]
     P --> SF["Stateflow Decision Logic (TrafficLightController & EgoNegotiationPlanner)"]
-    SF --> C["MPC + Stanley Controller"]
+    SF --> C["MPC (mpcmove) + Stanley Controller (lateralControllerStanley)"]
     C --> PL["Multi-Fidelity EgoVehiclePlant (kinematic, lagged_aero, dynamic_bicycle)"]
     PL -->|"Ego Pose Feedback"| S
-    PL --> E["Closed-Loop Evaluation, runAdvancedComparison, and 3D Demo"]
+    PL --> E["Closed-Loop Evaluation, runAdvancedComparison, & 3D Demo"]
 ```
 
 ---
 
-## Stateflow Decision Logic
+## Stateflow Decision Logic & Closed-Loop Integration
 
 Both `models/tln_closed_loop_sf.slx` (`buildTLNModels.m`) and `stepTLNStateflow.m` synchronize a 3-phase signal controller with a 5-state ego intersection negotiation planner:
+
+- **Simulink/Stateflow Model (`models/tln_closed_loop_sf.slx`):** `IntersectionEnv` models US City Block eastbound geometry (`stopLineX = -31.2`, ego start `-91.2`, `11.5 m/s` initial speed, `10/3/10 s` signal timing starting on `Red`, lead start `-62.0` stopping at `-34.0`) and feeds `PerceptionFusion` (a `coder.extrinsic` wrapper invoking `renderCameraFrame`, `MultiSensorSuite`, `detectTrafficLightState`, and `fuseIntersectionPerception`), which drives `EgoNegotiationPlanner` -> `drivingvehiclecontroller/Longitudinal Controller Stanley` -> discrete ego plant.
+- **Fast MATLAB Copy (`stepTLNStateflow.m`) & Simulink Invocation:** `stepTLNStateflow.m` is a discrete MATLAB copy of the Stateflow transition logic at `dt = 0.05 s`, used for fast closed-loop execution in `runClosedLoopScenario.m` (`UseStateflowModel = false` default), `runDemo.m`, `runBenchmarkSuite.m`'s scenario loop, and `runUnrealScene3D.m`. Actual Simulink/Stateflow `tln_closed_loop_sf.slx` `sim()` execution runs when `UseStateflowModel = true` is passed to `runClosedLoopScenario` (recording parity metrics in `res.stateflowModelParity`), during `runBenchmarkSuite` (`summary.simulinkRun`), and in `tests/testStateflowControl.m`.
 
 ```mermaid
 stateDiagram-v2
     state TrafficLightController {
-        [*] --> Green
+        [*] --> Red
+        Red --> Green : redDur elapsed
         Green --> Yellow : greenDur elapsed
         Yellow --> Red : yellowDur elapsed
-        Red --> Green : redDur elapsed
     }
 
     state EgoNegotiationPlanner {
@@ -72,8 +87,10 @@ stateDiagram-v2
 
 ## Quick Start
 
+Run all commands below from the **repository root** (e.g., `cd('<repo-root>')` after cloning):
+
 ### 1. Interactive 3D Demo Dashboard (`runDemo.m`)
-Works in **MATLAB Desktop** and **MATLAB Browser** without requiring a GPU or Unreal Engine runtime. Runs closed-loop perception, sensor fusion, and Stateflow control, then plays a 16:9 (`1440x810`) synchronized 4-panel dashboard:
+Works in **MATLAB Desktop** and **MATLAB Browser** without requiring a GPU or Unreal Engine runtime (uses `SyntheticCameraRenderer` + `drivingScenario`). Runs closed-loop perception, sensor fusion, and Stateflow control, then plays a 16:9 (`1440x810`) synchronized 4-panel dashboard:
 
 1. **3D US City Block Chase World:** Aerial street texture (`sim3d_USCityBlock.jpg`), 3D buildings, roadside `TreeOccluder` trunks & multi-lobe canopies, `TrafficLightRig` poles/gantries with glowing R/Y/G bulbs, sculpted Ego & Lead cars with brake lights, **3D LiDAR visualization** (`12 m` and `24 m` ego-centered scan rings, rotating sweep ray, and range/height-colored `scatter3` returns from buildings, curbs, trees, lights, and lead vehicle), **3D weather visuals** (animated rain streaks for `weather_rain`, translucent haze curtains + LiDAR range attenuation for `weather_fog`, low-angle sun halo/glare fan for `weather_glare`), and an active HUD/banner displaying the Camera Profile, Vehicle Fidelity, and tire-road friction `mu`.
 2. **Ego Dashcam Perception:** `480x640` synthetic pinhole view (with active profile intrinsics, vignetting, and sensor readout noise) plus predicted bounding box, state/confidence badge, and fused range HUD.
@@ -81,7 +98,7 @@ Works in **MATLAB Desktop** and **MATLAB Browser** without requiring a GPU or Un
 4. **Live Telemetry:** Dual-axis plot of actual vs. Stateflow target speed, fused light distance, stop-line gap, and lead-vehicle gap.
 
 ```matlab
-cd('/MATLAB Drive/tln_project');
+% From the repository root:
 runDemo                              % Default: 'lead_vehicle_red'
 runDemo('weather_rain')              % 3D rain streaks & wet-scene perception
 runDemo('weather_fog')               % Atmospheric fog curtains & LiDAR range attenuation
@@ -116,86 +133,94 @@ runDemo('lead_vehicle_red', struct('viewMode', '2d', 'saveVideo', true, 'exportM
 Exports smooth `20 fps` (`frameStride = 1`) AVI + H.264 MP4 animations across `{'2d', '3d', 'dashboard'}` and generates `fig1`..`fig4` PNGs under `results/`:
 
 ```matlab
-cd('/MATLAB Drive/tln_project');
+% From the repository root:
 out = runVideoShowcase();
 out = runVideoShowcase(struct('presetName', 'weather_rain', 'visible', 'off'));
 ```
 
-> **CLI `-batch` Licensing Note:** On MATLAB Online / CLI Linux hosts, pass `-licmode onlinelicensing` when invoking `/MATLAB/bin/matlab -batch` (with `DISPLAY=:1` for `getframe` video capture), e.g.:
-> `DISPLAY=:1 /MATLAB/bin/matlab -licmode onlinelicensing -batch "out = runVideoShowcase(struct('visible','off'));"`
+> **CLI `-batch` Licensing Note:** On MATLAB Online / CLI Linux hosts, pass `-licmode onlinelicensing` when invoking `matlab -batch` (with `DISPLAY=:1` for `getframe` video capture), e.g.:
+> `DISPLAY=:1 matlab -licmode onlinelicensing -batch "out = runVideoShowcase(struct('visible','off'));"`
 
 ### 2. Full Pipeline (Build Models + 11-Scenario Benchmark + Plots)
 ```matlab
-cd('/MATLAB Drive/tln_project');
+% From the repository root:
 out = runProject();
 ```
 
+> **Benchmark Runtime & Sharded Execution:** Running the full `SyntheticCameraRenderer` + `MultiSensorSuite` closed-loop benchmark takes **~4 minutes per scenario sequentially** (~44 minutes single-process across all 11 presets). By default, `runBenchmarkSuite.m` enables `useParallelShards = true` (`numShards = 4`) on Unix hosts to launch 4 parallel `matlab -batch` shards (pass `struct('useParallelShards', false)` to run sequentially). `runBenchmarkSuite` also calls `runUnrealBenchmark` to record `summary.unrealBenchmark` (generating `results/fig_unreal_comparison.png` via `plotBenchmarkResults` when Unreal executes on a GPU host, or logging `results.reason` on headless/non-GPU hosts).
+
 ### 3. Advanced Camera & Dynamics Comparison (`runAdvancedComparison.m`)
-Compares all **4 camera profiles** (optical geometry + synthetic perception probe, plus closed-loop when `Automated_Driving_Toolbox` is licensed) and all **4 vehicle dynamics configurations** (`kinematic`, `lagged_aero`, `dynamic_bicycle` dry `mu=0.90`, `dynamic_bicycle` wet `mu=0.62` via pure-plant braking/cornering/coast-down benchmarks, plus closed-loop when licensed):
+Compares the **4 synthetic evaluation camera profiles** (`default_fcw`, `ar0233_automotive`, `wide_fov_urban`, `long_range_tele`: optical geometry + synthetic perception probe, plus closed-loop on `cameraPreset` when `Automated_Driving_Toolbox` is licensed) and all **4 vehicle dynamics configurations** (`kinematic`, `lagged_aero`, `dynamic_bicycle` dry `mu=0.90`, `dynamic_bicycle` wet `mu=0.62` via pure-plant braking/cornering/coast-down benchmarks, plus closed-loop on `dynamicsPreset` when licensed):
 
 ```matlab
-cd('/MATLAB Drive/tln_project');
+% From the repository root:
 addpath(genpath('src'), 'models');
 
 comp = runAdvancedComparison();
 comp = runAdvancedComparison(struct('cameraPreset', 'baseline', 'dynamicsPreset', 'lead_vehicle_red', 'maxDuration', 14.0));
 ```
 
-- Writes `results/advanced_comparison.json` in all environments (`headless_plant_and_optics` mode when running headless `-batch`, `full_closed_loop` when `Automated_Driving_Toolbox` is available).
-- Exports `results/fig4_advanced_comparison.png` when running with MATLAB Desktop/Browser UI (`desktop('-inuse') == true`).
+- Writes `results/advanced_comparison.json` and `results/fig4_advanced_comparison.png` in **both** headless `-batch` mode and MATLAB Desktop/Browser (`savePlot` defaults to `saveArtifacts = true`, with no interactive desktop check).
+- Runs in `full_closed_loop` mode whenever `Automated_Driving_Toolbox` is licensed (`-licmode onlinelicensing` in `-batch` on MATLAB Online), or `headless_plant_and_optics` mode otherwise.
 
 ### 4. Simulink & Stateflow Models
 ```matlab
-cd('/MATLAB Drive/tln_project');
+% From the repository root:
 addpath(genpath('src'), 'models');
 
-open_system('tln_closed_loop_sf');   % Closed-loop Stateflow + Longitudinal Controller Stanley
-open_system('tln_unreal_sim3d');     % Unreal Engine Sim3D US City Block diagram
+open_system('tln_closed_loop_sf');   % Closed-loop PerceptionFusion + Stateflow + Longitudinal Controller Stanley
+open_system('tln_unreal_sim3d');     % Unreal Engine Sim3D US City Block + ISO8855 sensor perception closed loop
 ```
 
-### 5. Standalone Unreal Engine Sim3D Runner (`runUnrealScene3D.m`)
-Runs a live `sim3d.World` `USCityBlock` closed-loop scene with `sim3d.auto.PassengerVehicle`, multi-orientation `TrafficLightRig` poles/arms/housings/bulbs, `TreeOccluder` trunks & canopies, `WeatherConfiguration`, and `sim3d.sensors.Camera` / `FisheyeCamera` / `Lidar`:
+### 5. Standalone Unreal Engine Sim3D Runner & Benchmark (`runUnrealScene3D.m`, `runUnrealBenchmark.m`)
+`runUnrealScene3D` runs a live `sim3d.World('Scene', 'USCityBlock', ..., 'Setup', @setupWorldFcn, 'Output', @outputWorldFcn, 'Update', @updateWorldFcn, 'Release', @releaseWorldFcn)` + `run(world)` closed-loop simulation with `sim3d.auto.PassengerVehicle` (`CoordinateSystem = 'ISO8855'`), multi-orientation `TrafficLightRig` poles/arms/housings/bulbs, `TreeOccluder` trunks & canopies, `sim3d.environment.WeatherConfiguration`, and Name=Value `sim3d.sensors.Camera` / `FisheyeCamera` (`Rotation = deg2rad([0, -2.5, 0])`) / `Lidar` wired to `detectTrafficLightState` and `fuseIntersectionPerception` (using `'sim3d_unreal'`), `stepTLNStateflow`, `stepLongitudinalController`, and `stepEgoVehiclePlant`:
 
 ```matlab
-cd('/MATLAB Drive/tln_project');
+% From the repository root:
 addpath(genpath('src'), 'models');
 
-% Run by scenario preset, or override lightMode / treeLevel / weather / hasLeadVehicle
+% Run a single Unreal scene by preset, or override lightMode / treeLevel / weather / hasLeadVehicle
 status = runUnrealScene3D(struct('preset', 'multi_orientation'));
 status = runUnrealScene3D(struct('lightMode', 'pole_mounted', 'treeLevel', 'partial', 'weather', 'rain', 'hasLeadVehicle', true));
+
+% Run quantitative Unreal benchmark across presets or the 4-scene 'subset' (supports DryRun=true)
+uBench = runUnrealBenchmark('Presets', 'subset', 'SaveDir', 'results');
 ```
 
 | `runUnrealScene3D` Option | Default | Description |
 | :--- | :--- | :--- |
-| `preset` | `''` | Optional preset name (any of the 11 presets) configuring `lightMode`, `treeLevel`, `weather`, and `hasLeadVehicle` |
+| `preset` | `'baseline'` | Preset name (any of the 11 presets) configuring `lightMode`, `treeLevel`, `weather`, and `hasLeadVehicle` |
 | `lightMode` | `'hanging_vertical'` | `TrafficLightRig.buildIntersection` mode override (`'hanging_vertical'`, `'hanging_horizontal'`, `'pole_mounted'`, `'multi_orientation'`) |
 | `treeLevel` | `'baseline'` | `TreeOccluder.createPreset` density override (`'none'`, `'baseline'`, `'partial'`, `'heavy'`) |
 | `weather` | `'clear'` | Weather configuration (`'clear'`, `'rain'`, `'fog'`, `'glare'`, or `'weather_*'`) |
 | `hasLeadVehicle` | `false` | Spawn a `Sedan` lead vehicle ahead of Ego |
 | `simDuration` | `15.0` | Simulation duration in seconds |
 | `dt` | `0.05` | Fixed-step sample time in seconds |
+| `renderOffScreen` | `false` | Run Unreal Engine `sim3d.World` offscreen |
 | `forceLaunch` | `false` | Bypass the GPU/Vulkan preflight guard |
+| `screenshotDir` | `''` | Optional directory to save annotated Unreal camera frames |
 
-> **Vulkan SM5 / GPU Preflight Behavior:** Before calling `sim3d.World`, `runUnrealScene3D` inspects hardware GPU availability (`/dev/dri`, `libcuda.so`, or `nvidia-smi -L`) and non-software Vulkan ICD manifests in `/etc/vulkan/icd.d` and `/usr/share/vulkan/icd.d` (excluding `swiftshader` and `lvp`). On headless or CPU/browser MATLAB hosts without a hardware Vulkan SM5 GPU, it exits cleanly with diagnostics in `status.reason` (plus resolved `preset`, `lightMode`, `treeLevel`, `weather`, `numTrafficLights`, and `numTrees`) instead of crashing UE5.4 `AutoVrtlEnv` with `SIGSEGV`.
+> **Cross-Platform Vulkan SM5 / GPU Preflight Behavior:** Before calling `sim3d.World`, `runUnrealScene3D` runs `checkVulkanGPUPreflight()`: on **Windows** (`ispc`) it checks WMI/CIM GPU display adapters (filtering out Microsoft Basic/virtual drivers) plus `vulkan-1.dll`, `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`, and `vulkaninfo`; on **Linux** (`isunix`) it checks `/dev/dri`, `libcuda.so`, `nvidia-smi -L`, and non-software Vulkan ICD JSONs (excluding `swiftshader`/`lvp`); on **macOS** (`ismac`) it returns `false` cleanly because Unreal Engine `AutoVrtlEnv` Sim3D requires Windows or Linux with a hardware Vulkan SM5 GPU. On hosts without hardware Vulkan SM5 acceleration, `runUnrealScene3D` and `runUnrealBenchmark` return cleanly (`ranUnreal = false` / `executed = false`) with diagnostics in `status.reason` / `results.reason`, and wrap `sim3d.World` execution in `try/catch` to avoid UE5.4 `AutoVrtlEnv` crashes.
 
-### 6. Verification Test Suite (26 `matlab.unittest` Cases across 5 Suites)
+### 6. Verification Test Suite (`matlab.unittest` across 5 Suites)
 ```matlab
-cd('/MATLAB Drive/tln_project/tests');
-results = runAllTests();                        % Full 26-test suite (requires licensed toolboxes for suites 1-4)
-advResults = runtests('testAdvancedModels.m');  % 7 headless-safe camera & multi-fidelity plant tests
+% From the repository root:
+addpath('tests');
+results = runAllTests();                        % Full suite across all 5 test files
+advResults = runtests('tests/testAdvancedModels.m');  % Headless-safe camera, plant & comparison tests
 ```
 
 ---
 
-## Verified Benchmark Results (All 11 Scenarios)
+## Verified Benchmark Results (All 11 Scenarios — Synthetic Pipeline)
 
-Evaluated across **11 scenarios** and **`2,840` forward-approach frames** (see [`results/benchmark_summary.json`](results/benchmark_summary.json) and [`results/benchmark_metrics.csv`](results/benchmark_metrics.csv)):
+Evaluated across **11 scenarios** and **`2,840` forward-approach frames** using the deterministic `SyntheticCameraRenderer` + `drivingScenario` + `MultiSensorSuite` pipeline (see [`results/benchmark_summary.json`](results/benchmark_summary.json) and [`results/benchmark_metrics.csv`](results/benchmark_metrics.csv)):
 
 - **Overall Classification Accuracy:** `96.27%` (`98.91%` known-only; `95.93%` mean scenario accuracy)
 - **Safety Record:** `0` false greens on Red (`2` total false greens on Yellow/non-Red), `0` collisions, `0` red-light violations
 - **3D Localization Accuracy:** `0.214 m` traffic light distance RMSE | `0.113 m` lead vehicle distance RMSE
 - **Stopping & Car-Following:** `0.971 m` mean stop-line error | `4.75 m` minimum lead bumper gap
-- **Simulink & Unreal Verification:** `tln_closed_loop_sf.slx` `sim()` passed (`16 s`, `5` light transitions, all `5` behavior states observed, `2.94 m` min red stop-line gap); `tln_unreal_sim3d.slx` `SimulationCommand = 'update'` passed.
+- **Simulink & Unreal Verification:** `tln_closed_loop_sf.slx` (`PerceptionFusion` -> `EgoNegotiationPlanner` -> `Longitudinal Controller Stanley`) `sim()` passed cleanly; `tln_unreal_sim3d.slx` (`ISO8855` rooftop sensors -> `UnrealPerceptionFusion` -> `EgoNegotiationPlanner`) `SimulationCommand = 'update'` passed cleanly; live UE5.4 `AutoVrtlEnv` execution via `runUnrealScene3D` / `runUnrealBenchmark` requires a Vulkan SM5 GPU host (verified preflight + graceful fallback on CPU/headless Linux).
 
 | Scenario Preset | Category | Eval Frames | Overall Acc | Known-Only Acc | Det Rate | False Green / On Red | Light RMSE (m) | Lead RMSE (m) | Stop Margin (m) | Collisions / Red Viol |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -218,11 +243,12 @@ Evaluated across **11 scenarios** and **`2,840` forward-approach frames** (see [
 ## Custom Camera Sensor Profiles & Multi-Fidelity Vehicle Dynamics
 
 ### Custom Automotive Camera Sensor Profiles (`createCustomCameraSensor.m`)
-`createCustomCameraSensor(profileName, options)` builds calibrated front-facing camera sensors (`monoCamera` when Automated Driving Toolbox and Computer Vision Toolbox are licensed, or a field-compatible struct in headless mode), supporting optional `imageSize` scaling, extrinsic overrides (`height`, `pitch`, `yaw`, `roll`, `sensorLocation`), `radialDistortion`, `sensorNoiseStd`, and `vignetteStrength`:
+`createCustomCameraSensor(profileName, options)` builds calibrated front-facing camera sensors (`monoCamera` when Automated Driving Toolbox and Computer Vision Toolbox are licensed, or a field-compatible struct in headless mode) across **5 profiles** (`4` synthetic evaluation profiles + `'sim3d_unreal'` for Unreal rooftop sensors), supporting optional `imageSize` scaling, extrinsic overrides (`height`, `pitch`, `yaw`, `roll`, `sensorLocation`), `radialDistortion`, `sensorNoiseStd`, and `vignetteStrength`:
 
 | Camera Profile | Focal Length (px) | Optical Center (px) | HFOV / VFOV | Radial Distortion `[k1, k2]` | Readout Noise Std | Vignette Strength | 40 m TL Height |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `default_fcw` | `[1260, 1100]` | `[360, 245]` | `28.50° / 24.62°` | `[0.00, 0.00]` | `0.000` | `0.00` | `28.88 px` |
+| `sim3d_unreal` *(Unreal rooftop, `H=1.79m`, `Pitch=-2.5°`)* | `[1260, 1100]` | `[360, 245]` | `28.50° / 24.62°` | `[0.00, 0.00]` | `0.000` | `0.00` | `28.88 px` |
 | `ar0233_automotive` | `[1420, 1420]` | `[320, 240]` | `25.40° / 19.19°` | `[-0.12, 0.03]` | `0.008` | `0.15` | `37.28 px` |
 | `wide_fov_urban` | `[340, 340]` | `[320, 240]` | `86.53° / 70.44°` | `[-0.18, 0.05]` | `0.006` | `0.25` | `8.93 px` |
 | `long_range_tele` | `[1850, 1850]` | `[320, 240]` | `19.63° / 14.78°` | `[-0.04, 0.01]` | `0.004` | `0.08` | `48.56 px` |
@@ -235,8 +261,9 @@ Evaluated across **11 scenarios** and **`2,840` forward-approach frames** (see [
 1. **`kinematic`** *(default)*: Exact kinematic bicycle model (`wheelbase = 2.8 m`) with instantaneous actuator response and zero aero/rolling drag.
 2. **`lagged_aero`**: Adds first-order powertrain/brake actuator lag (`tauAccel = 0.22 s`, `tauBrake = 0.14 s`), aerodynamic drag (`rho = 1.225 kg/m³`, `Cd = 0.30`, `frontalArea = 2.25 m²`, `mass = 1650 kg`), rolling resistance (`Crr = 0.012`), and optional `gradeDeg`.
 3. **`dynamic_bicycle`**: RK4 sub-stepped (`dtSub <= 0.002 s`) 3-DOF planar dynamic bicycle (`mass = 1650 kg`, `Iz = 2850 kg·m²`, `lf = 1.32 m`, `lr = 1.48 m`, `cgHeight = 0.54 m`, `Cf = 75000 N/rad`, `Cr = 82000 N/rad`) with longitudinal weight transfer under acceleration/braking, Pacejka-like `tanh` lateral tire saturation, combined friction-circle longitudinal/lateral grip cap scaled by `roadFriction` (`mu`, default `0.90` dry or `0.62` wet on `weather_rain`), actuator lag, aero/rolling drag, and smooth low-speed blend (`v <= 0.5 m/s`).
+   - **Vehicle Dynamics Blockset (`vehdynlibeom`) Alignment:** `dynamic_bicycle` matches the ISO 8855 parameterization of `vehdynlibeom/Vehicle Body 3DOF Single Track` (and `vehdynlibeom/Bicycle Model - Velocity Input` for kinematic). `EgoVehiclePlant.toVehicleDynamicsBlocksetParams(...)` and `EgoVehiclePlant.applyToVehicleBody3DOFBlock(...)` map plant parameters directly to VDBS Simulink blocks while retaining fast step-by-step MATLAB integration for `runClosedLoopScenario`.
 
-Headless pure-plant verification metrics from [`results/advanced_comparison.json`](results/advanced_comparison.json) (`mode = "headless_plant_and_optics"`):
+Headless pure-plant verification metrics from [`results/advanced_comparison.json`](results/advanced_comparison.json):
 
 | Dynamics Case | Road Friction (`mu`) | `22 m/s` Braking Dist (`-6.0 m/s²`) | `25 m/s` `5 s` Coast Speed Drop | `18 m/s` `3.5°` Corner Peak `\|slip\|` | Max Front / Min Rear Load (`N`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -245,7 +272,7 @@ Headless pure-plant verification metrics from [`results/advanced_comparison.json
 | `dynamic_bicycle` (Dry) | `0.90` | `41.66 m` | `1.33 m/s` | `1.94°` | `10,523.9 / 5,662.6` |
 | `dynamic_bicycle` (Wet) | `0.62` | `44.74 m` | `1.33 m/s` | `2.84°` | `10,365.5 / 5,821.0` |
 
-> **Headless vs. MATLAB Browser Scope:** `results/advanced_comparison.json` and `tests/testAdvancedModels.m` (`7/7` passing) were verified in headless `/MATLAB/bin/matlab -batch` mode without `Automated_Driving_Toolbox` or `Image_Toolbox`. Full closed-loop camera/dynamics comparisons (`results/fig4_advanced_comparison.png`) and the 19 toolbox-dependent tests in suites 1–4 require MATLAB Desktop/Browser with the listed toolboxes.
+> **Headless `-batch` vs. Desktop Execution:** `runAdvancedComparison` writes both `results/advanced_comparison.json` and `results/fig4_advanced_comparison.png` in headless `matlab -batch` mode as well as MATLAB Desktop/Browser (`savePlot` defaults to `saveArtifacts = true`). When `Automated_Driving_Toolbox` is licensed (pass `-licmode onlinelicensing` in `-batch` on MATLAB Online), it runs in `full_closed_loop` mode; otherwise it runs in `headless_plant_and_optics` mode.
 
 ---
 
@@ -255,28 +282,29 @@ Headless pure-plant verification metrics from [`results/advanced_comparison.json
 - [`runVideoShowcase.m`](runVideoShowcase.m) — Showcase runner exporting 20 fps `'2d'`, `'3d'`, and `'dashboard'` AVI+MP4 videos and `fig1`..`fig4` PNGs.
 - [`runProject.m`](runProject.m) — Top-level pipeline: builds `.slx` models, runs all 11 benchmark presets, and generates `results/` metrics and PNG figures.
 - **Scene & Environment (`src/scene/`)**
-  - [`createUSCityIntersectionScenario.m`](src/scene/createUSCityIntersectionScenario.m) — Builds `drivingScenario` + `sim3d_USCityBlock.jpg` map/spatial-reference configurations for all 11 presets, with `options.cameraProfile` support.
-  - [`TrafficLightRig.m`](src/scene/TrafficLightRig.m) — 3D traffic light geometries (`hanging_vertical`, `hanging_horizontal`, `pole_vertical`, `multi_orientation`) and signal phase helpers.
+  - [`createUSCityIntersectionScenario.m`](src/scene/createUSCityIntersectionScenario.m) — Builds `drivingScenario` + `sim3d_USCityBlock.jpg` map/spatial-reference configurations for all 11 presets using portable `fullfile(matlabroot, ...)` asset lookup, with `options.cameraProfile` support.
+  - [`TrafficLightRig.m`](src/scene/TrafficLightRig.m) — 3D traffic light geometries (`hanging_vertical`, `hanging_horizontal`, `pole_mounted` / `pole_vertical`, `multi_orientation`) and signal phase helpers.
   - [`TreeOccluder.m`](src/scene/TreeOccluder.m) — Roadside trunks and multi-lobe foliage canopies (`none`, `baseline`, `partial`, `heavy`).
   - [`WeatherModel.m`](src/scene/WeatherModel.m) — Atmospheric presets (`clear`, `rain`, `fog`, `glare`).
 - **Sensors (`src/sensors/`)**
-  - [`createCustomCameraSensor.m`](src/sensors/createCustomCameraSensor.m) — Calibrated camera profile factory (`default_fcw`, `ar0233_automotive`, `wide_fov_urban`, `long_range_tele`) with `monoCamera` or headless struct fallback.
+  - [`createCustomCameraSensor.m`](src/sensors/createCustomCameraSensor.m) — Calibrated camera profile factory (`default_fcw`, `sim3d_unreal`, `ar0233_automotive`, `wide_fov_urban`, `long_range_tele`) with `monoCamera` or headless struct fallback.
   - [`SyntheticCameraRenderer.m`](src/sensors/SyntheticCameraRenderer.m) & [`renderCameraFrame.m`](src/sensors/renderCameraFrame.m) — 3D-to-2D projective pinhole (`480x640`) and fisheye camera renderer with US City Block ground texture, buildings, vehicles, lights, tree occlusion, weather effects, radial optical vignetting, and deterministic Gaussian readout noise.
   - [`MultiSensorSuite.m`](src/sensors/MultiSensorSuite.m) — Wraps `visionDetectionGenerator`, `drivingRadarDataGenerator`, and `lidarPointCloudGenerator` augmented with 3D traffic light and tree point clouds.
 - **Perception & Fusion (`src/perception/`)**
-  - [`detectTrafficLightState.m`](src/perception/detectTrafficLightState.m) — Pixel-only traffic light state (`0=Unknown, 1=Green, 2=Yellow, 3=Red`) and bounding-box detector with adaptive haze/glare normalization, CLAHE, HSV/LAB/opponent segmentation, dark-housing verification, fisheye fallback, and temporal hysteresis.
-  - [`fuseIntersectionPerception.m`](src/perception/fuseIntersectionPerception.m) — Fuses vision + radar detections via `multiObjectTracker` (`initcvkf`/`initcvekf`) for lead-vehicle tracking, and projects camera rays into `pcsegdist`-clustered LiDAR point clouds for 3D traffic light and stop-line distance estimation.
+  - [`detectTrafficLightState.m`](src/perception/detectTrafficLightState.m) — Pixel-only traffic light state (`0=Unknown, 1=Green, 2=Yellow, 3=Red`) and bounding-box detector with adaptive haze/glare normalization, CLAHE, HSV/LAB/opponent segmentation, dark-housing verification, `resolveHorizonParams` for `'sim3d_unreal'` upward pitch, `1500x2000` fisheye fallback, and temporal hysteresis (retained over COCO `yolov4ObjectDetector` for R/Y/G classification accuracy on primitive `sim3d.Actor` rigs and 20 Hz real-time speed).
+  - [`fuseIntersectionPerception.m`](src/perception/fuseIntersectionPerception.m) — Fuses vision + radar detections via `multiObjectTracker` (`initcvkf`/`initcvekf`) for lead-vehicle tracking, accepts `'sim3d_unreal'` profile or `monoCamera`/struct sensors (with `projectEgoPointsToImage` fallback), and projects camera rays into `pcsegdist`-clustered LiDAR point clouds for 3D traffic light and stop-line distance estimation.
 - **Stateflow & Control (`src/stateflow/`, `src/control/`)**
-  - [`buildTLNModels.m`](src/stateflow/buildTLNModels.m) — Programmatically builds `models/tln_closed_loop_sf.slx` with `TrafficLightController`, `EgoNegotiationPlanner`, and `Longitudinal Controller Stanley`.
-  - [`stepTLNStateflow.m`](src/stateflow/stepTLNStateflow.m) — Discrete Stateflow-synchronized traffic light & ego negotiation step function.
-  - [`LongitudinalNegotiationController.m`](src/control/LongitudinalNegotiationController.m) & [`stepLongitudinalController.m`](src/control/stepLongitudinalController.m) — MPC (`mpcmove`) + kinematic safety shield + Stanley lateral path tracker.
-  - [`EgoVehiclePlant.m`](src/control/EgoVehiclePlant.m) & [`stepEgoVehiclePlant.m`](src/control/stepEgoVehiclePlant.m) — Multi-fidelity vehicle plant (`kinematic`, `lagged_aero`, and 3-DOF `dynamic_bicycle` with load transfer & wet/dry grip).
+  - [`buildTLNModels.m`](src/stateflow/buildTLNModels.m) — Programmatically builds `models/tln_closed_loop_sf.slx` aligned to US City Block (`stopLineX = -31.2`, ego start `-91.2`, `10/3/10 s` starting `Red`, lead start `-62.0` stopping at `-34.0`) with `TrafficLightController`, closed-loop `PerceptionFusion`, `EgoNegotiationPlanner`, and `drivingvehiclecontroller/Longitudinal Controller Stanley`.
+  - [`stepTLNStateflow.m`](src/stateflow/stepTLNStateflow.m) — Discrete MATLAB copy of the Stateflow traffic light & ego negotiation logic used for fast closed-loop benchmarking (`runClosedLoopScenario` default), `runDemo`, and `runUnrealScene3D`.
+  - [`LongitudinalNegotiationController.m`](src/control/LongitudinalNegotiationController.m) & [`stepLongitudinalController.m`](src/control/stepLongitudinalController.m) — MPC (`mpcmove`) + kinematic safety shield + lateral path tracker delegating to Automated Driving Toolbox `lateralControllerStanley` (with analytical fallback when unlicensed).
+  - [`EgoVehiclePlant.m`](src/control/EgoVehiclePlant.m) & [`stepEgoVehiclePlant.m`](src/control/stepEgoVehiclePlant.m) — Multi-fidelity vehicle plant (`kinematic`, `lagged_aero`, and 3-DOF `dynamic_bicycle` with load transfer, wet/dry grip, and `vehdynlibeom/Vehicle Body 3DOF Single Track` parameter mapping via `toVehicleDynamicsBlocksetParams`).
 - **Unreal Engine Sim3D (`src/unreal/`)**
-  - [`buildUnrealSim3DModel.m`](src/unreal/buildUnrealSim3DModel.m) — Builds `models/tln_unreal_sim3d.slx` targeting `US City Block` with weather configuration, `EgoVehicle3D`, `LeadVehicle3D`, `PinholeCamera3D`, `FisheyeCamera3D`, `Lidar3D`, dynamic traffic light actors, and Stateflow control.
-  - [`runUnrealScene3D.m`](src/unreal/runUnrealScene3D.m) — Standalone `sim3d.World` runner with preset/`lightMode`/`treeLevel` rig & tree spawning and hardware Vulkan SM5 / GPU preflight check.
+  - [`buildUnrealSim3DModel.m`](src/unreal/buildUnrealSim3DModel.m) — Builds `models/tln_unreal_sim3d.slx` (`ProjectFormat = 'Default Scenes'`, `US City Block`) with `EgoVehicle3D` (`ActorTag = 'EgoVehicle'`, `ISO8855`), `LeadVehicle3D`, `ISO8855` rooftop `PinholeCamera3D`, `FisheyeCamera3D`, and `Lidar3D` wired directly into `UnrealPerceptionFusion` (`detectTrafficLightState` + `fuseIntersectionPerception` with `'sim3d_unreal'` and dynamic LiDAR resizing) -> `EgoNegotiationPlanner` -> `Longitudinal Controller Stanley`, plus multi-part `TrafficLight_Primary`/`TrafficLight_Cross` actors (dark housings, poles/arms, and 3 lit/dim bulbs).
+  - [`runUnrealScene3D.m`](src/unreal/runUnrealScene3D.m) — Standalone `sim3d.World` + `run(world)` closed-loop runner with `WeatherConfiguration`, `TrafficLightRig`, `TreeOccluder`, `deg2rad([0, -2.5, 0])` sensor rotation, `'sim3d_unreal'` perception wiring, optional `screenshotDir`, and cross-platform Windows/Linux/macOS GPU & Vulkan SM5 preflight check.
+  - [`runUnrealBenchmark.m`](src/unreal/runUnrealBenchmark.m) — Quantitative Unreal `USCityBlock` benchmark runner across all 11 presets or the 4-scene `'subset'` (`DryRun`, `ScreenshotDir`, and graceful headless fallback returning `executed = false` and diagnostic `reason`).
 - **Evaluation & Tests (`src/eval/`, `tests/`)**
   - [`runClosedLoopScenario.m`](src/eval/runClosedLoopScenario.m), [`runBenchmarkSuite.m`](src/eval/runBenchmarkSuite.m), [`plotBenchmarkResults.m`](src/eval/plotBenchmarkResults.m), [`runAdvancedComparison.m`](src/eval/runAdvancedComparison.m)
-  - [`runAllTests.m`](tests/runAllTests.m) — Executes all **26** `matlab.unittest` tests across 5 suites: `testSceneSensors` (5), `testPerceptionFusion` (5), `testStateflowControl` (5), `testClosedLoopIntegration` (4) *(verified in licensed MATLAB Browser)*, and [`testAdvancedModels.m`](tests/testAdvancedModels.m) (7) *(verified 7/7 passing in headless `-batch`)*.
+  - [`runAllTests.m`](tests/runAllTests.m) — Executes all `matlab.unittest` verification suites across `testSceneSensors`, `testPerceptionFusion`, `testStateflowControl`, `testClosedLoopIntegration`, and [`testAdvancedModels.m`](tests/testAdvancedModels.m).
 
 ---
 
@@ -284,9 +312,11 @@ Headless pure-plant verification metrics from [`results/advanced_comparison.json
 
 - MATLAB® (R2024a+ recommended; verified on R2026b)
 - Simulink® & Stateflow®
-- Automated Driving Toolbox™
+- Automated Driving Toolbox™ (`drivingScenario`, `lateralControllerStanley`, `drivingvehiclecontroller`, `drivingsim3d`)
 - Computer Vision Toolbox™
 - Lidar Toolbox™
 - Sensor Fusion and Tracking Toolbox™
 - Image Processing Toolbox™ & Model Predictive Control Toolbox™
+- Vehicle Dynamics Blockset™ *(optional: `vehdynlibeom` parameter alignment in `EgoVehiclePlant`)*
+- Simulink 3D Animation™ *(optional: `sim3d.World` / Unreal Engine Sim3D integration)*
 - *(Optional for live Unreal 3D viewport)* Hardware Vulkan SM5 GPU

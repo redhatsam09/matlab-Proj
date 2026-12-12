@@ -23,6 +23,9 @@ if nargin < 5 || isempty(egoPose)
 end
 if nargin < 6 || isempty(cameraSensor)
     cameraSensor = loadDefaultMonoCamera();
+elseif ischar(cameraSensor) || isstring(cameraSensor)
+    cInfo = createCustomCameraSensor(char(cameraSensor));
+    cameraSensor = cInfo.sensor;
 end
 if nargin < 7
     trackerState = [];
@@ -574,7 +577,7 @@ angDeg = acosd(cosAng);
 % Compute pixel alignment error when pinhole bbox is known
 pixErr = inf(size(elevPts, 1), 1);
 if ~isempty(bboxCenter)
-    uv = vehicleToImage(cameraSensor, elevPts);
+    uv = projectEgoPointsToImage(cameraSensor, elevPts);
     padX = max(14.0, 0.9 * bboxWH(1));
     padY = max(14.0, 0.9 * bboxWH(2));
     dx = max(0.0, abs(uv(:, 1) - bboxCenter(1)) - 0.5 * padX);
@@ -753,6 +756,24 @@ elseif size(loc, 2) ~= 3
 end
 valid = all(isfinite(loc), 2);
 pts = loc(valid, :);
+end
+
+function uv = projectEgoPointsToImage(cameraSensor, ptsEgo)
+if isa(cameraSensor, 'monoCamera')
+    uv = vehicleToImage(cameraSensor, ptsEgo);
+    return;
+end
+[C_ego, R] = getMonoCamExtrinsics(cameraSensor);
+K = cameraSensor.Intrinsics.IntrinsicMatrix;
+pCam = (ptsEgo - C_ego) * R;
+z = pCam(:, 3);
+uv = nan(size(ptsEgo, 1), 2);
+valid = z > 0.5;
+if any(valid)
+    uvw = pCam(valid, :) * K;
+    uv(valid, 1) = uvw(:, 1) ./ uvw(:, 3);
+    uv(valid, 2) = uvw(:, 2) ./ uvw(:, 3);
+end
 end
 
 function [C_ego, R] = getMonoCamExtrinsics(cam)

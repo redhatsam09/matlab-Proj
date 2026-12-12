@@ -23,8 +23,16 @@ classdef testStateflowControl < matlab.unittest.TestCase
 
     methods (Test)
         function testSimulinkStateflowClosedLoopModel(testCase)
-            buildTLNModels();
-            slxPath = fullfile(testCase.ProjectRoot, 'models', 'tln_closed_loop_sf.slx');
+            repoSlxPath = fullfile(testCase.ProjectRoot, 'models', 'tln_closed_loop_sf.slx');
+            testCase.verifyTrue(isfile(repoSlxPath), 'Committed models/tln_closed_loop_sf.slx must exist.');
+
+            % Stage build in local temp directory to avoid /MATLAB Drive FUSE zip sync races
+            stageDir = tempname;
+            mkdir(stageDir);
+            testCase.addTeardown(@() cleanupDirSafe(stageDir));
+
+            buildTLNModels(struct('modelsDir', stageDir));
+            slxPath = fullfile(stageDir, 'tln_closed_loop_sf.slx');
             testCase.verifyTrue(isfile(slxPath), 'tln_closed_loop_sf.slx must be generated.');
 
             mdl = 'tln_closed_loop_sf';
@@ -34,9 +42,32 @@ classdef testStateflowControl < matlab.unittest.TestCase
             load_system(slxPath);
             testCase.addTeardown(@() close_system(mdl, 0));
 
-            % Verify Stateflow charts and states exist
+            % Verify US City Block geometry, schedule, and closed-loop PerceptionFusion wiring
+            testCase.verifyEqual(str2double(get_param([mdl '/PosIntegrator'], 'InitialCondition')), -91.2, 'AbsTol', 1e-6, ...
+                'PosIntegrator InitialCondition must match US City Block ego start (-91.2 m).');
+            testCase.verifyEqual(str2double(get_param([mdl '/VelIntegrator'], 'InitialCondition')), 11.5, 'AbsTol', 1e-6, ...
+                'VelIntegrator InitialCondition must match US City Block initial speed (11.5 m/s).');
+            testCase.verifyEqual(str2double(get_param([mdl '/GreenDur'], 'Value')), 10.0, 'AbsTol', 1e-6);
+            testCase.verifyEqual(str2double(get_param([mdl '/YellowDur'], 'Value')), 3.0, 'AbsTol', 1e-6);
+            testCase.verifyEqual(str2double(get_param([mdl '/RedDur'], 'Value')), 10.0, 'AbsTol', 1e-6);
+
             rt = sfroot;
             mObj = rt.find('-isa', 'Simulink.BlockDiagram', 'Name', mdl);
+
+            envEm = mObj.find('-isa', 'Stateflow.EMChart', 'Path', [mdl '/IntersectionEnv']);
+            testCase.verifyNotEmpty(envEm, 'tln_closed_loop_sf.slx must contain IntersectionEnv.');
+            testCase.verifyTrue(contains(envEm.Script, 'stopLineX = -31.2'), ...
+                'IntersectionEnv must align stopLineX to -31.2 m (US City Block).');
+
+            percEm = mObj.find('-isa', 'Stateflow.EMChart', 'Path', [mdl '/PerceptionFusion']);
+            testCase.verifyNotEmpty(percEm, 'tln_closed_loop_sf.slx must contain PerceptionFusion.');
+            testCase.verifyTrue(contains(percEm.Script, 'detectTrafficLightState') && ...
+                contains(percEm.Script, 'fuseIntersectionPerception'), ...
+                'PerceptionFusion must invoke detectTrafficLightState and fuseIntersectionPerception.');
+            testCase.verifyTrue(testCase.isPortConnectedTo([mdl '/PerceptionFusion'], 1, [mdl '/EgoNegotiationPlanner'], 1), ...
+                'PerceptionFusion/1 must feed EgoNegotiationPlanner/1 in closed loop.');
+
+            % Verify Stateflow charts and states exist
             charts = mObj.find('-isa', 'Stateflow.Chart');
             testCase.verifyGreaterThanOrEqual(numel(charts), 2, ...
                 'tln_closed_loop_sf.slx must contain Traffic Light and Ego Negotiation Stateflow charts.');
@@ -65,6 +96,13 @@ classdef testStateflowControl < matlab.unittest.TestCase
                 sprintf('Traffic light Stateflow chart must transition through Green(1), Yellow(2), Red(3). Found: %s', ...
                 mat2str(uniqueTL)));
 
+            percSignal = testCase.extractLoggedSignal(simOut, 'perceivedSignalState');
+            testCase.verifyNotEmpty(percSignal, 'Logged perceivedSignalState from PerceptionFusion must exist.');
+            egoXSignal = testCase.extractLoggedSignal(simOut, 'egoX');
+            testCase.verifyNotEmpty(egoXSignal, 'Logged egoX signal must exist.');
+            testCase.verifyGreaterThan(egoXSignal(end), egoXSignal(1) + 20.0, ...
+                'Ego must advance along US City Block eastbound lane.');
+
             if ~isempty(egoStateSignal)
                 testCase.verifyTrue(all(isfinite(egoStateSignal)));
                 testCase.verifyGreaterThanOrEqual(numel(unique(round(egoStateSignal(:)))), 2, ...
@@ -78,8 +116,16 @@ classdef testStateflowControl < matlab.unittest.TestCase
         end
 
         function testUnrealSim3DModelUpdateDiagram(testCase)
-            buildUnrealSim3DModel();
-            slxPath = fullfile(testCase.ProjectRoot, 'models', 'tln_unreal_sim3d.slx');
+            repoSlxPath = fullfile(testCase.ProjectRoot, 'models', 'tln_unreal_sim3d.slx');
+            testCase.verifyTrue(isfile(repoSlxPath), 'Committed models/tln_unreal_sim3d.slx must exist.');
+
+            % Stage build in local temp directory to avoid /MATLAB Drive FUSE zip sync races
+            stageDir = tempname;
+            mkdir(stageDir);
+            testCase.addTeardown(@() cleanupDirSafe(stageDir));
+
+            buildUnrealSim3DModel(struct('modelsDir', stageDir));
+            slxPath = fullfile(stageDir, 'tln_unreal_sim3d.slx');
             testCase.verifyTrue(isfile(slxPath), 'tln_unreal_sim3d.slx must be generated.');
 
             mdl = 'tln_unreal_sim3d';
@@ -97,6 +143,8 @@ classdef testStateflowControl < matlab.unittest.TestCase
             testCase.verifyNotEmpty(sceneIdx, 'Missing Simulation 3D Scene Configuration block.');
             testCase.verifyTrue(strcmpi(char(get_param(allBlks{sceneIdx}, 'SceneDesc')), 'US city block'), ...
                 'Scene Configuration must select US city block.');
+            testCase.verifyEqual(char(get_param(allBlks{sceneIdx}, 'ProjectFormat')), 'Default Scenes', ...
+                'Scene Configuration must use cross-platform Default Scenes ProjectFormat.');
 
             testCase.verifyTrue(any(contains(refBlks, 'Simulation 3D Vehicle with Ground Following')), ...
                 'Missing Simulation 3D Vehicle with Ground Following block.');
@@ -113,19 +161,106 @@ classdef testStateflowControl < matlab.unittest.TestCase
             testCase.verifyEqual(char(get_param([mdl '/TrafficLight_Cross'], 'InputsText')), ...
                 'TrafficLight_Cross.Color', 'TrafficLight_Cross must expose dynamic Color input.');
 
+            % Verify no sensor Terminators remain and sensors wire into UnrealPerceptionFusion
+            for termName = {'CamTerm', 'FishTerm', 'LidarTerm'}
+                testCase.verifyEmpty(find_system(mdl, 'SearchDepth', 1, 'Name', termName{1}), ...
+                    ['Legacy sensor terminator must be removed: ', termName{1}]);
+            end
+
+            testCase.verifyEqual(char(get_param([mdl '/EgoVehicle3D'], 'ActorTag')), 'EgoVehicle');
+            testCase.verifyEqual(char(get_param([mdl '/EgoVehicle3D'], 'CoordinateSystem')), 'ISO8855');
+            for sensName = {'PinholeCamera3D', 'FisheyeCamera3D', 'Lidar3D'}
+                blk = [mdl '/' sensName{1}];
+                testCase.verifyEqual(char(get_param(blk, 'CoordinateSystem')), 'ISO8855', ...
+                    [sensName{1}, ' must use CoordinateSystem=''ISO8855''.']);
+                testCase.verifyEqual(char(get_param(blk, 'mountLoc')), 'Roof center', ...
+                    [sensName{1}, ' must mount on Roof center outside chassis.']);
+            end
+
+            mObj = sfroot().find('-isa', 'Simulink.BlockDiagram', 'Name', mdl);
+            uPerc = mObj.find('-isa', 'Stateflow.EMChart', 'Path', [mdl '/UnrealPerceptionFusion']);
+            testCase.verifyNotEmpty(uPerc, 'tln_unreal_sim3d.slx must contain UnrealPerceptionFusion.');
+            testCase.verifyTrue(contains(uPerc.Script, 'detectTrafficLightState') && ...
+                contains(uPerc.Script, 'fuseIntersectionPerception'), ...
+                'UnrealPerceptionFusion must invoke detectTrafficLightState and fuseIntersectionPerception.');
+
+            testCase.verifyTrue(testCase.isPortConnectedTo([mdl '/PinholeCamera3D'], 1, [mdl '/UnrealPerceptionFusion'], 1), ...
+                'PinholeCamera3D/1 must feed UnrealPerceptionFusion/1.');
+            testCase.verifyTrue(testCase.isPortConnectedTo([mdl '/FisheyeCamera3D'], 1, [mdl '/UnrealPerceptionFusion'], 2), ...
+                'FisheyeCamera3D/1 must feed UnrealPerceptionFusion/2.');
+            testCase.verifyTrue(testCase.isPortConnectedTo([mdl '/Lidar3D'], 1, [mdl '/UnrealPerceptionFusion'], 3), ...
+                'Lidar3D/1 must feed UnrealPerceptionFusion/3.');
+            testCase.verifyTrue(testCase.isPortConnectedTo([mdl '/UnrealPerceptionFusion'], 1, [mdl '/EgoNegotiationPlanner'], 1), ...
+                'UnrealPerceptionFusion/1 must feed EgoNegotiationPlanner/1.');
+
+            testCase.verifyEqual(str2double(get_param([mdl '/PosXIntegrator'], 'InitialCondition')), -91.2, 'AbsTol', 1e-6);
+            testCase.verifyEqual(str2double(get_param([mdl '/StopLineX'], 'Value')), -31.2, 'AbsTol', 1e-6);
+
             % Update Diagram must succeed cleanly without launching Unreal binary
             set_param(mdl, 'SimulationCommand', 'update');
             simStatus = get_param(mdl, 'SimulationStatus');
             testCase.verifyEqual(char(simStatus), 'stopped');
         end
 
-        function testUnrealPreflightGuard(testCase)
+        function testUnrealPreflightGuardAndApiUsage(testCase)
             status = runUnrealScene3D();
             testCase.verifyTrue(isstruct(status), 'runUnrealScene3D must return a status struct.');
             testCase.verifyFalse(status.ranUnreal, ...
                 'runUnrealScene3D must block live AutoVrtlEnv launch on non-GPU container.');
             testCase.verifyNotEmpty(status.reason, ...
                 'runUnrealScene3D preflight must report clear GPU/Vulkan diagnostic reason.');
+            testCase.verifyTrue(all(isfield(status, {'gpuAvailable', 'vulkanHardwareICD', ...
+                'numTrafficLights', 'numTrees', 'lightMode', 'treeLevel', 'weather'})));
+
+            % Verify cross-platform preflight & R2026b sim3d.World API usage
+            srcText = fileread(fullfile(testCase.ProjectRoot, 'src', 'unreal', 'runUnrealScene3D.m'));
+            testCase.verifyTrue(contains(srcText, 'sim3d.World(') && contains(srcText, 'run(world)'), ...
+                'runUnrealScene3D must use sim3d.World(..., Setup/Output/Update/Release) and run(world).');
+            testCase.verifyTrue(contains(srcText, 'checkVulkanGPUPreflightWindows') && ...
+                contains(srcText, 'checkVulkanGPUPreflightLinux') && contains(srcText, 'ispc'), ...
+                'runUnrealScene3D must implement cross-platform GPU/Vulkan preflight for Windows and Linux.');
+            testCase.verifyFalse(contains(srcText, 'world.start(') || contains(srcText, 'world.step(') || ...
+                contains(srcText, 'sim3d.scene.USCityBlock()'), ...
+                'runUnrealScene3D must not call removed world.start()/world.step() or 0-arg USCityBlock().');
+
+            % Verify runUnrealBenchmark DryRun graceful fallback
+            bench = runUnrealBenchmark('DryRun', true, ...
+                'Presets', {'baseline', 'tree_occlusion_heavy', 'weather_rain'});
+            testCase.verifyTrue(isstruct(bench));
+            testCase.verifyFalse(bench.executed);
+            testCase.verifyTrue(bench.dryRun);
+            testCase.verifyEqual(numel(bench.perScene), 3);
+            testCase.verifyNotEmpty(bench.reason);
+        end
+
+        function testNoHardcodedEnvironmentPaths(testCase)
+            forbidden = { ...
+                ['/MATLAB/toolbox/', 'driving/core/drivingdata'], ...
+                ['/MATLAB Drive/', 'tln_project'], ...
+                ['/MATLAB/bin/', 'matlab']};
+
+            filesToCheck = { ...
+                fullfile(testCase.ProjectRoot, 'README.md'), ...
+                fullfile(testCase.ProjectRoot, 'runProject.m'), ...
+                fullfile(testCase.ProjectRoot, 'runDemo.m'), ...
+                fullfile(testCase.ProjectRoot, 'runVideoShowcase.m')};
+
+            srcFiles = dir(fullfile(testCase.ProjectRoot, 'src', '**', '*.m'));
+            testFiles = dir(fullfile(testCase.ProjectRoot, 'tests', '*.m'));
+            for k = 1:numel(srcFiles)
+                filesToCheck{end+1} = fullfile(srcFiles(k).folder, srcFiles(k).name); %#ok<AGROW>
+            end
+            for k = 1:numel(testFiles)
+                filesToCheck{end+1} = fullfile(testFiles(k).folder, testFiles(k).name); %#ok<AGROW>
+            end
+
+            for i = 1:numel(filesToCheck)
+                txt = fileread(filesToCheck{i});
+                for j = 1:numel(forbidden)
+                    testCase.verifyFalse(contains(txt, forbidden{j}), ...
+                        sprintf('Forbidden hardcoded path "%s" found in %s', forbidden{j}, filesToCheck{i}));
+                end
+            end
         end
 
         function testControllerStopOnRedAndGoOnGreen(testCase)
@@ -236,6 +371,28 @@ classdef testStateflowControl < matlab.unittest.TestCase
             testCase.verifyTrue(any(statesSeen == 2), ...
                 'Controller must enter FollowLead(2) state when approaching stopped lead vehicle.');
         end
+
+        function testToolboxStanleyAndVDBSAlignment(testCase)
+            % Verify lateralControllerStanley delegation produces smooth lateral tracking
+            egoPose = struct('x', -50.0, 'y', -2.4, 'z', 0.0, 'yawDeg', 2.0, 'speed', 11.5, 'accel', 0.0);
+            tlDet = struct('state', int32(1), 'stateLabel', 'Green', 'confidence', 0.95);
+            fused = struct('nearestLightDist', 40.0, 'nearestLightPosWorld', [-11.2, -1.9, 5.5], ...
+                'estimatedStopLineDist', 20.0, 'leadVehicleDetected', false, ...
+                'leadVehicleDist', Inf, 'leadVehicleSpeed', Inf, 'leadVehiclePoseWorld', [NaN, NaN, NaN]);
+            ctrlCfg = struct('dt', 0.05, 'cruiseSpeed', 11.5, 'refPath', [-100, -1.9; 40, -1.9], ...
+                'useToolboxStanley', true);
+            ctrlOut = testCase.callController(egoPose, tlDet, fused, [], ctrlCfg);
+            testCase.verifyTrue(isfinite(ctrlOut.steerCmd));
+            testCase.verifyGreaterThan(ctrlOut.steerCmd, 0.0, ...
+                'Stanley controller must steer left (+steer) when ego is right of centerline.');
+
+            % Verify Vehicle Dynamics Blockset (vehdynlibeom) parameter alignment
+            vdbs = EgoVehiclePlant.toVehicleDynamicsBlocksetParams( ...
+                struct('fidelity', 'dynamic_bicycle', 'roadFriction', 0.62), egoPose);
+            testCase.verifyEqual(char(vdbs.referenceBlock), 'vehdynlibeom/Vehicle Body 3DOF Single Track');
+            testCase.verifyEqual(str2double(vdbs.blockParams.mu), 0.62, 'AbsTol', 1e-9);
+            testCase.verifyEqual(str2double(vdbs.blockParams.X_o), -50.0, 'AbsTol', 1e-9);
+        end
     end
 
     methods (Access = private)
@@ -267,6 +424,35 @@ classdef testStateflowControl < matlab.unittest.TestCase
                 end
             else
                 nextPose = EgoVehiclePlant(egoPose, accelCmd, steerCmd, dt);
+            end
+        end
+
+        function connected = isPortConnectedTo(~, srcBlk, srcPortIdx, dstBlk, dstPortIdx)
+            connected = false;
+            try
+                srcPh = get_param(srcBlk, 'PortHandles');
+                dstPh = get_param(dstBlk, 'PortHandles');
+                lineH = get_param(srcPh.Outport(srcPortIdx), 'Line');
+                if ishandle(lineH) && lineH > 0
+                    dstHandles = get_param(lineH, 'DstPortHandle');
+                    connected = any(dstHandles == dstPh.Inport(dstPortIdx));
+                end
+            catch
+                connected = false;
+            end
+        end
+
+        function sig = extractLoggedSignal(~, simOut, targetName)
+            sig = [];
+            if isprop(simOut, 'logsout') && ~isempty(simOut.logsout)
+                ds = simOut.logsout;
+                for i = 1:ds.numElements
+                    el = ds.getElement(i);
+                    if strcmpi(char(el.Name), targetName)
+                        sig = double(el.Values.Data);
+                        return;
+                    end
+                end
             end
         end
 
@@ -319,5 +505,14 @@ function val = getSafeParam(blk, paramName)
         val = get_param(blk, paramName);
     catch
         val = '';
+    end
+end
+
+function cleanupDirSafe(d)
+    if isfolder(d)
+        try
+            rmdir(d, 's');
+        catch
+        end
     end
 end

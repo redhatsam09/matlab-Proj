@@ -4,6 +4,11 @@ function res = runClosedLoopScenario(presetName, options)
 %   Stateflow TL phase -> drivingScenario advance -> SyntheticCameraRenderer +
 %   MultiSensorSuite -> detectTrafficLightState -> fuseIntersectionPerception ->
 %   LongitudinalNegotiationController (with Stateflow negotiation) -> EgoVehiclePlant.
+%
+%   Optional options fields:
+%     UseStateflowModel / useStateflowModel - false (default, fast MATLAB Stateflow
+%       equivalent for benchmark speed) or true (also executes tln_closed_loop_sf.slx
+%       and records parity telemetry in res.stateflowModelParity).
 
 if nargin < 1 || isempty(presetName)
     presetName = 'baseline';
@@ -16,6 +21,8 @@ presetName = char(string(presetName));
 verbose = getOpt(options, 'verbose', false);
 saveFrames = getOpt(options, 'saveFrames', true);
 useSimulinkTLSchedule = getOpt(options, 'useStateflowSchedule', true);
+useStateflowModel = logical(getOpt(options, 'useStateflowModel', ...
+    getOpt(options, 'UseStateflowModel', false)));
 progressFcn = getOpt(options, 'progressFcn', []);
 if ~isempty(progressFcn) && ~isa(progressFcn, 'function_handle')
     progressFcn = [];
@@ -277,7 +284,8 @@ res.presetName = presetName;
 res.config = struct( ...
     'cameraProfile', cameraProfile, ...
     'vehicleFidelity', vehicleFidelity, ...
-    'roadFriction', roadFriction);
+    'roadFriction', roadFriction, ...
+    'useStateflowModel', useStateflowModel);
 res.cfg = sanitizeCfgForSave(cfg);
 res.dt = dt;
 res.numSteps = numSteps;
@@ -325,6 +333,9 @@ res.timeSeries = struct( ...
     'redViolation', redViolation);
 res.sampleFrames = sampleFrames;
 res.metrics = metrics;
+if useStateflowModel
+    res.stateflowModelParity = runStateflowModelParityCheck(simDuration, res, verbose);
+end
 end
 
 %% ---- Local Helpers ----
@@ -376,7 +387,7 @@ end
 if isfield(cfg, 'cameraSensor') && ~isempty(cfg.cameraSensor)
     camCfg.cameraSensor = cfg.cameraSensor;
 else
-    monoPath = '/MATLAB/toolbox/driving/core/drivingdata/FCWDemoMonoCameraSensor.mat';
+    monoPath = fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata', 'FCWDemoMonoCameraSensor.mat');
     if isfile(monoPath)
         m = load(monoPath);
         camCfg.cameraSensor = m.sensor;
@@ -400,7 +411,7 @@ elseif isstruct(camCfg) && isfield(camCfg, 'monoSensor')
 elseif isstruct(camCfg) && isfield(camCfg, 'sensor')
     camSensor = camCfg.sensor;
 else
-    m = load('/MATLAB/toolbox/driving/core/drivingdata/FCWDemoMonoCameraSensor.mat');
+    m = load(fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata', 'FCWDemoMonoCameraSensor.mat'));
     camSensor = m.sensor;
 end
 end
@@ -832,4 +843,116 @@ end
 
 function a = wrapTo180Local(a)
 a = mod(a + 180, 360) - 180;
+end
+
+function sfRes = runStateflowModelParityCheck(simDuration, matlabRes, verbose)
+thisDir = fileparts(mfilename('fullpath'));
+projectRoot = fileparts(fileparts(thisDir));
+modelPath = fullfile(projectRoot, 'models', 'tln_closed_loop_sf.slx');
+
+sfRes = struct( ...
+    'executed', false, ...
+    'modelPath', modelPath, ...
+    'errorMessage', '', ...
+    'simTimeEnd', 0.0, ...
+    'observedLightStates', int32([]), ...
+    'observedBehaviorStates', int32([]), ...
+    'matlabBehaviorStates', unique(matlabRes.control.behaviorState(:)', 'stable'), ...
+    'minSpeed', 0.0, ...
+    'maxSpeed', 0.0, ...
+    'finalSpeed', 0.0, ...
+    'finalX', 0.0, ...
+    'minStopLineDistRed', inf, ...
+    'stoppedBeforeLine', false, ...
+    'sharedBehaviorStates', int32([]), ...
+    'bothStoppedOnRed', false);
+
+if ~isfile(modelPath)
+    sfRes.errorMessage = 'models/tln_closed_loop_sf.slx not found';
+    return;
+end
+
+[~, mdlName] = fileparts(modelPath);
+wasLoaded = bdIsLoaded(mdlName);
+cleanupMdl = onCleanup(@() closeModelIfLoadedHere(mdlName, wasLoaded)); %#ok<NASGU>
+
+try
+    if ~wasLoaded
+        load_system(modelPath);
+    end
+    simOut = sim(mdlName, 'StopTime', sprintf('%.6g', simDuration), 'ReturnWorkspaceOutputs', 'on');
+    sfRes.executed = true;
+
+    tout = [];
+    try
+        tout = simOut.tout;
+    catch
+    end
+    if ~isempty(tout)
+        sfRes.simTimeEnd = double(tout(end));
+    end
+
+    logs = struct();
+    try
+        ds = simOut.logsout;
+        if isa(ds, 'Simulink.SimulationData.Dataset')
+            for i = 1:ds.numElements
+                el = ds.getElement(i);
+                nm = matlab.lang.makeValidName(el.Name);
+                logs.(nm) = squeeze(el.Values.Data);
+            end
+        end
+    catch
+    end
+
+    if isfield(logs, 'primaryLightState') && ~isempty(logs.primaryLightState)
+        st = int32(logs.primaryLightState(:));
+        sfRes.observedLightStates = unique(st, 'stable')';
+    end
+    if isfield(logs, 'egoBehaviorState') && ~isempty(logs.egoBehaviorState)
+        bs = int32(logs.egoBehaviorState(:));
+        sfRes.observedBehaviorStates = unique(bs, 'stable')';
+        sfRes.sharedBehaviorStates = intersect(sfRes.matlabBehaviorStates, sfRes.observedBehaviorStates);
+    end
+    if isfield(logs, 'egoSpeed') && ~isempty(logs.egoSpeed)
+        sp = double(logs.egoSpeed(:));
+        sfRes.minSpeed = min(sp);
+        sfRes.maxSpeed = max(sp);
+        sfRes.finalSpeed = sp(end);
+    end
+    if isfield(logs, 'egoX') && ~isempty(logs.egoX)
+        ex = double(logs.egoX(:));
+        sfRes.finalX = ex(end);
+    end
+    if isfield(logs, 'stopLineDist') && ~isempty(logs.stopLineDist)
+        sd = double(logs.stopLineDist(:));
+        if isfield(logs, 'primaryLightState') && numel(logs.primaryLightState) == numel(sd)
+            redMask = (int32(logs.primaryLightState(:)) == 3) & (sd > -2.0);
+        else
+            redMask = (sd > -2.0);
+        end
+        if any(redMask)
+            sfRes.minStopLineDistRed = min(sd(redMask));
+        else
+            sfRes.minStopLineDistRed = min(sd);
+        end
+        sfRes.stoppedBeforeLine = (sfRes.minSpeed < 0.5) && isfinite(sfRes.minStopLineDistRed) && (sfRes.minStopLineDistRed >= 0);
+        sfRes.bothStoppedOnRed = sfRes.stoppedBeforeLine && logical(matlabRes.metrics.stoppedOnRed);
+    end
+
+    if verbose
+        fprintf('[StateflowModelParity] %s executed=1 tEnd=%.2fs slMinStopRed=%.2fm slBeh=%s | mlStopped=%d\n', ...
+            mdlName, sfRes.simTimeEnd, sfRes.minStopLineDistRed, ...
+            mat2str(double(sfRes.observedBehaviorStates)), logical(matlabRes.metrics.stoppedOnRed));
+    end
+catch ME
+    sfRes.executed = false;
+    sfRes.errorMessage = ME.message;
+end
+end
+
+function closeModelIfLoadedHere(mdlName, wasLoaded)
+if ~wasLoaded && bdIsLoaded(mdlName)
+    close_system(mdlName, 0);
+end
 end

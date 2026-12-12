@@ -49,7 +49,7 @@ classdef MultiSensorSuite < handle
             end
 
             if isempty(cameraSensor)
-                d = '/MATLAB/toolbox/driving/core/drivingdata';
+                d = fullfile(matlabroot, 'toolbox', 'driving', 'core', 'drivingdata');
                 fcw = load(fullfile(d, 'FCWDemoMonoCameraSensor.mat'));
                 cameraSensor = fcw.sensor;
             end
